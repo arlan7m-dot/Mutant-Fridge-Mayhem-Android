@@ -101,15 +101,21 @@ jobs:
         run: |
           P="$COCOS/projects/MFM/proj.android"
           set -o pipefail
-          "$NDK_ROOT/ndk-build" -C "$P" -j4 NDK_MODULE_PATH="$COCOS:$COCOS/cocos2dx/platform/third_party/android/prebuilt" 2>&1 | tee "$GITHUB_WORKSPACE/ndk.log"
+          "$NDK_ROOT/ndk-build" -C "$P" -k -j3 NDK_MODULE_PATH="$COCOS:$COCOS/cocos2dx/platform/third_party/android/prebuilt" 2>&1 | tee "$GITHUB_WORKSPACE/ndk.log"
 
       - name: Ошибки в Summary
         if: failure()
         run: |
-          echo '### Ошибки сборки (первые 80)' >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          grep -E "error|Error|undefined reference" ndk.log | head -80 >> $GITHUB_STEP_SUMMARY || true
-          echo '```' >> $GITHUB_STEP_SUMMARY
+          {
+          echo '### Ошибки по файлам (с контекстом)'
+          echo '```'
+          grep -nE -B1 -A3 " error[: ]|undefined reference|Killed|internal compiler|\*\*\* " ndk.log | cut -c1-260 | head -220
+          echo '```'
+          echo '### Конец лога'
+          echo '```'
+          tail -25 ndk.log | cut -c1-260
+          echo '```'
+          } >> $GITHUB_STEP_SUMMARY
 
       - name: Собрать APK (Gradle)
         run: |
