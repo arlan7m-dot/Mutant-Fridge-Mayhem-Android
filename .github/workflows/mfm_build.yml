@@ -56,6 +56,17 @@ jobs:
           mkdir -p kit src && unzip -q dl/mfm-android-port-kit.zip -d kit && unzip -q dl/Classes.zip -d src
           P="$COCOS/projects/MFM"
           python3 kit/port_classes.py src/Classes "$P/Classes"
+          python3 - <<'PY'
+          import os
+          P=os.environ['COCOS']+'/projects/MFM/Classes/'
+          w=P+'android_compat/windows.h'; L=open(w).read().split('\n')
+          idx=[i for i,l in enumerate(L) if 'kCCTouchCursorNone' in l]
+          for i in idx[:-1]: L[i]=''
+          open(w,'w').write('\n'.join(L))
+          a=P+'AtlasPlistToolScene.cpp'; t=open(a,encoding='utf-8',errors='replace',newline='').read()
+          t=t.replace('std::sort(frames.begin(), frames.end(), [](','std::sort(frames.begin(), frames.end(), [this](')
+          open(a,'w',encoding='utf-8',newline='').write(t)
+          PY
           cp kit/jni/Android.mk kit/jni/Application.mk "$P/proj.android/jni/"
 
       - name: Исправить Android.mk движка (убрать файлы, которых нет в архиве)
