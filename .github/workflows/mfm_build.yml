@@ -76,6 +76,8 @@ jobs:
               open(ad,'w').write(s)
           PY
           cp kit/jni/Android.mk kit/jni/Application.mk "$P/proj.android/jni/"
+          grep -q -- "-include windows.h" "$P/proj.android/jni/Android.mk" || sed -i 's#^include \$(BUILD_SHARED_LIBRARY)#LOCAL_CFLAGS += -include windows.h\ninclude $(BUILD_SHARED_LIBRARY)#' "$P/proj.android/jni/Android.mk"
+          grep -n "include windows.h" "$P/proj.android/jni/Android.mk"
 
       - name: Исправить Android.mk движка (убрать файлы, которых нет в архиве)
         run: |
