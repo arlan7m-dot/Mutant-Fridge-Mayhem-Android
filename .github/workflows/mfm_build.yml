@@ -104,6 +104,9 @@ jobs:
           cat "$P/proj.android/jni/Application.mk"
           grep -q -- "-include windows.h" "$P/proj.android/jni/Android.mk" || sed -i 's#^include \$(BUILD_SHARED_LIBRARY)#LOCAL_CFLAGS += -include windows.h\ninclude $(BUILD_SHARED_LIBRARY)#' "$P/proj.android/jni/Android.mk"
           grep -n "include windows.h" "$P/proj.android/jni/Android.mk"
+          # игра не использует extensions: не линкуем их принудительно (в архиве движка модуль CocoStudio неполный)
+          sed -i 's#cocosdenshion_static cocos_extension_static#cocosdenshion_static\nLOCAL_STATIC_LIBRARIES := cocos_extension_static#' "$P/proj.android/jni/Android.mk"
+          grep -n "STATIC_LIBRARIES" "$P/proj.android/jni/Android.mk"
 
       - name: Исправить Android.mk движка (убрать файлы, которых нет в архиве)
         run: |
