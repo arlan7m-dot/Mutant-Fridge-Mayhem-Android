@@ -58,6 +58,24 @@ jobs:
           python3 kit/port_classes.py src/Classes "$P/Classes"
           cp kit/jni/Android.mk kit/jni/Application.mk "$P/proj.android/jni/"
 
+      - name: Исправить Android.mk движка (убрать файлы, которых нет в архиве)
+        run: |
+          python3 - <<'PY'
+          import os,re
+          root=os.environ['COCOS']
+          for mk in ['extensions/Android.mk','cocos2dx/Android.mk','CocosDenshion/android/Android.mk']:
+              p=os.path.join(root,mk)
+              if not os.path.exists(p): continue
+              d=os.path.dirname(p); out=[]; removed=[]
+              for line in open(p,encoding='utf-8',errors='replace').read().split('\n'):
+                  m=re.match(r'^(\s*)([^\s$#=]+\.(?:cpp|c|cc))(\s*\\?)\s*$',line)
+                  if m and not os.path.exists(os.path.normpath(os.path.join(d,m.group(2)))):
+                      removed.append(m.group(2)); out.append(m.group(1)+m.group(3).strip()); continue
+                  out.append(line)
+              open(p,'w',encoding='utf-8').write('\n'.join(out))
+              print(mk,'удалено ссылок:',len(removed),removed[:10])
+          PY
+
       - name: Компиляция C++ (ndk-build)
         run: |
           P="$COCOS/projects/MFM/proj.android"
