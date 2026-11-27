@@ -75,7 +75,33 @@ jobs:
               s=s.replace('extern void SplashSetProgress(float progress);\n','').replace('USING_NS_CC;\n','void SplashSetProgress(float) {}\nvoid CloseSplash() {}\nUSING_NS_CC;\n',1)
               open(ad,'w').write(s)
           PY
+          python3 - <<'PY2'
+          import os, re
+          P = os.environ['COCOS'] + '/projects/MFM/Classes/'
+          w = P + 'android_compat/windows.h'; s = open(w).read()
+          if 'GetFileAttributesExA' not in s:
+              add = r'''struct WIN32_FILE_ATTRIBUTE_DATA { DWORD dwFileAttributes; DWORD nFileSizeHigh; DWORD nFileSizeLow; };
+          enum { GetFileExInfoStandard = 0 };
+          inline BOOL GetFileAttributesExA(const char* p, int, WIN32_FILE_ATTRIBUTE_DATA* d) { struct stat st; if (stat(p, &st) != 0) return FALSE; d->dwFileAttributes = S_ISDIR(st.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : 0; d->nFileSizeHigh = (DWORD)(((unsigned long long)st.st_size) >> 32); d->nFileSizeLow = (DWORD)(st.st_size & 0xffffffffULL); return TRUE; }
+          #define VK_OEM_MINUS 0xBD
+          #define VK_OEM_PERIOD 0xBE
+          typedef DWORD MCIERROR;
+          inline MCIERROR mciSendStringW(const wchar_t*, wchar_t*, UINT, HANDLE) { return 263; }  // MCI (видео Windows) недоступен
+          inline BOOL mciGetErrorStringW(MCIERROR, wchar_t* b, UINT n) { if (n) b[0] = 0; return TRUE; }
+          '''
+              i = s.rfind('enum { kCCTouchCursorNone'); s = s[:i] + add + s[i:]; open(w, 'w').write(s)
+          # методы форка движка CCEGLView::isFullscreen/toggleFullscreen отсутствуют в стандартном 2.2.6: на телефоне всегда «полный экран»
+          r1 = re.compile(r'(?:\w+(?:::\w+)*(?:\(\))?->)+isFullscreen\(\)')
+          r2 = re.compile(r'(?:\w+(?:::\w+)*(?:\(\))?->)+toggleFullscreen\(\)')
+          for f in os.listdir(P):
+              if f.endswith(('.cpp', '.h')):
+                  p = P + f; t = open(p, encoding='utf-8', errors='replace', newline='').read(); n = r2.sub('((void)0)', r1.sub('false', t))
+                  if n != t: open(p, 'w', encoding='utf-8', newline='').write(n); print('fullscreen-патч:', f)
+          PY2
           cp kit/jni/Android.mk kit/jni/Application.mk "$P/proj.android/jni/"
+          sed -i '/CHIPMUNK/d' "$P/proj.android/jni/Application.mk"
+          grep -q NDK_TOOLCHAIN_VERSION "$P/proj.android/jni/Application.mk" || echo 'NDK_TOOLCHAIN_VERSION := 4.8' >> "$P/proj.android/jni/Application.mk"
+          cat "$P/proj.android/jni/Application.mk"
           grep -q -- "-include windows.h" "$P/proj.android/jni/Android.mk" || sed -i 's#^include \$(BUILD_SHARED_LIBRARY)#LOCAL_CFLAGS += -include windows.h\ninclude $(BUILD_SHARED_LIBRARY)#' "$P/proj.android/jni/Android.mk"
           grep -n "include windows.h" "$P/proj.android/jni/Android.mk"
 
