@@ -151,6 +151,9 @@ jobs:
           P="$COCOS/projects/MFM/proj.android"
           A="$GITHUB_WORKSPACE/app"; mkdir -p "$A/src/main/java" "$A/src/main/jniLibs" "$A/src/main/assets"
           cp -r "$COCOS/cocos2dx/platform/android/java/src/." "$A/src/main/java/"
+          # android.util.FloatMath удалён из современного Android: заменяем на java.lang.Math
+          grep -rl "FloatMath" "$A/src/main/java" | xargs -r sed -i -E '/import android\.util\.FloatMath;/d; s/FloatMath\.(ceil|floor|sqrt|sin|cos)\(/(float)Math.\1(/g'
+          grep -rn "FloatMath" "$A/src/main/java" || echo "FloatMath убран"
           cp -r "$P/src/." "$A/src/main/java/"
           cp -r "$P/libs/." "$A/src/main/jniLibs/"
           D=$(find "$GITHUB_WORKSPACE" -type d -name MFM_DATA -not -path "*/app/*" | head -1)
