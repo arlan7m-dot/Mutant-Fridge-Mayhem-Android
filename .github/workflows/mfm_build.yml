@@ -1,0 +1,114 @@
+# Сборка MFM под Android в облаке GitHub. Запуск: вкладка Actions -> "Build MFM APK" -> Run workflow.
+# НЕ проверено: первая сборка скорее всего упадёт, ошибки смотри в Summary запуска.
+name: Build MFM APK
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NDK_ROOT: ${{ github.workspace }}/ndk/android-ndk-r9d
+      COCOS: ${{ github.workspace }}/cocos2d-x-2.2.6
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+
+      - name: Инструменты
+        run: sudo apt-get update && sudo apt-get install -y python2 unzip bzip2 curl
+
+      - name: Скачать файлы из релиза "data" (Classes.zip, MFM_DATA.zip, mfm-android-port-kit.zip)
+        run: gh release download data --repo "$GITHUB_REPOSITORY" --dir dl && ls -la dl
+
+      - name: Cocos2d-x 2.2.6
+        run: |
+          curl -L -o c.tgz https://github.com/cocos2d/cocos2d-x/archive/refs/tags/cocos2d-x-2.2.6.tar.gz
+          tar xzf c.tgz && ls | head -20
+          [ -d "$COCOS" ] || mv cocos2d-x-cocos2d-x-2.2.6 "$COCOS"
+
+      - name: Android NDK r9d
+        run: |
+          mkdir -p ndk
+          curl -L -o ndk.tar.bz2 https://dl.google.com/android/ndk/android-ndk-r9d-linux-x86_64.tar.bz2
+          tar xjf ndk.tar.bz2 -C ndk && ls ndk
+
+      - name: Создать проект и подготовить исходники
+        run: |
+          cd "$COCOS/tools/project-creator"
+          python2 create_project.py -project MFM -package com.mfm.game -language cpp
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p kit src && unzip -q dl/mfm-android-port-kit.zip -d kit && unzip -q dl/Classes.zip -d src
+          P="$COCOS/projects/MFM"
+          python3 kit/port_classes.py src/Classes "$P/Classes"
+          cp kit/jni/Android.mk kit/jni/Application.mk "$P/proj.android/jni/"
+
+      - name: Компиляция C++ (ndk-build)
+        run: |
+          P="$COCOS/projects/MFM/proj.android"
+          set -o pipefail
+          "$NDK_ROOT/ndk-build" -C "$P" -j4 NDK_MODULE_PATH="$COCOS:$COCOS/cocos2dx/platform/third_party/android/prebuilt" 2>&1 | tee "$GITHUB_WORKSPACE/ndk.log"
+
+      - name: Ошибки в Summary
+        if: failure()
+        run: |
+          echo '### Ошибки сборки (первые 80)' >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          grep -E "error|Error|undefined reference" ndk.log | head -80 >> $GITHUB_STEP_SUMMARY || true
+          echo '```' >> $GITHUB_STEP_SUMMARY
+
+      - name: Собрать APK (Gradle)
+        run: |
+          P="$COCOS/projects/MFM/proj.android"
+          A="$GITHUB_WORKSPACE/app"; mkdir -p "$A/src/main/java" "$A/src/main/jniLibs" "$A/src/main/assets"
+          cp -r "$COCOS/cocos2dx/platform/android/java/src/." "$A/src/main/java/"
+          cp -r "$P/src/." "$A/src/main/java/"
+          cp -r "$P/libs/." "$A/src/main/jniLibs/"
+          D=$(find "$GITHUB_WORKSPACE" -type d -name MFM_DATA -not -path "*/app/*" | head -1)
+          if [ -z "$D" ]; then unzip -q dl/MFM_DATA.zip -d dd; D=$(find dd -type d -name MFM_DATA | head -1); fi
+          cp -r "$D" "$A/src/main/assets/MFM_DATA"
+          python3 - <<'PY'
+          import os,re
+          p=os.environ['GITHUB_WORKSPACE']+'/app/src/main/java/com/mfm/game/MFM.java'
+          s=open(p).read(); i=s.rstrip().rfind('}')
+          s=s[:i]+'''
+              public static void openUrl(final String u){ try{ android.content.Intent it=new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u)); it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK); getContext().startActivity(it);}catch(Exception e){} }
+          }
+          '''
+          open(p,'w').write(s)
+          PY
+          cat > "$A/src/main/AndroidManifest.xml" <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-feature android:glEsVersion="0x00020000" android:required="true"/>
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="Mutant Fridge Mayhem" android:largeHeap="true" android:hardwareAccelerated="true">
+              <activity android:name="com.mfm.game.MFM" android:exported="true" android:screenOrientation="sensorLandscape"
+                android:theme="@android:style/Theme.NoTitleBar.Fullscreen" android:configChanges="orientation|keyboardHidden|screenSize">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          XML
+          cat > "$A/build.gradle" <<'G'
+          plugins { id 'com.android.application' version '8.1.4' }
+          android {
+            namespace 'com.mfm.game'
+            compileSdk 34
+            defaultConfig { applicationId 'com.mfm.game'; minSdk 21; targetSdk 28; versionCode 1; versionName '1.0'; ndk { abiFilters 'armeabi-v7a' } }
+            compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+            androidResources { noCompress '' }
+            lint { abortOnError false }
+          }
+          G
+          cd "$A"
+          mkdir -p "$GITHUB_WORKSPACE/gp" && cp -r "$A"/. "$GITHUB_WORKSPACE/gp/" && cd "$GITHUB_WORKSPACE/gp"
+          printf "rootProject.name='MFM'\npluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\ndependencyResolutionManagement { repositories { google(); mavenCentral() } }\n" > settings.gradle
+          gradle --no-daemon assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
+          cp build/outputs/apk/debug/*.apk "$GITHUB_WORKSPACE/MFM-debug.apk"
+
+      - uses: actions/upload-artifact@v4
+        with: { name: MFM-apk, path: MFM-debug.apk }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: logs, path: "*.log" }
