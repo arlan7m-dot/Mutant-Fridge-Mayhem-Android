@@ -19,13 +19,28 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y python2 unzip bzip2 curl
 
       - name: Скачать файлы из релиза "data" (Classes.zip, MFM_DATA.zip, mfm-android-port-kit.zip)
-        run: gh release download data --repo "www.github.com/arlan7m-dot/Mutant-Fridge-mayhem-recomp" --dir dl && ls -la dl
+        run: gh release download data --repo "$GITHUB_REPOSITORY" --dir dl && ls -la dl
 
-      - name: Cocos2d-x 2.2.6
+      - name: Cocos2d-x 2.2.6 (полный дистрибутив с готовыми библиотеками)
         run: |
-          curl -L -o c.tgz https://github.com/cocos2d/cocos2d-x/archive/refs/tags/cocos2d-x-2.2.6.tar.gz
-          tar xzf c.tgz && ls | head -20
-          [ -d "$COCOS" ] || mv cocos2d-x-cocos2d-x-2.2.6 "$COCOS"
+          # 1) zip, который ты сам положил в релиз data; 2) официальные/архивные ссылки
+          ok=0
+          if [ -f dl/cocos2d-x-2.2.6.zip ]; then cp dl/cocos2d-x-2.2.6.zip c.zip; unzip -tq c.zip >/dev/null 2>&1 && ok=1; fi
+          for u in https://cdn.cocos2d-x.org/cocos2d-x-2.2.6.zip \
+                   http://cdn.cocos2d-x.org/cocos2d-x-2.2.6.zip \
+                   http://www.cocos2d-x.org/filedown/cocos2d-x-2.2.6.zip \
+                   https://web.archive.org/web/2016id_/http://cdn.cocos2d-x.org/cocos2d-x-2.2.6.zip; do
+            [ $ok = 1 ] && break
+            echo "Пробую $u"
+            curl -fL --retry 2 --max-time 900 -o c.zip "$u" && unzip -tq c.zip >/dev/null 2>&1 && ok=1
+          done
+          if [ $ok != 1 ]; then
+            echo "::error::Не удалось скачать cocos2d-x-2.2.6.zip. Скачай его вручную и прикрепи к релизу data под именем cocos2d-x-2.2.6.zip"
+            exit 1
+          fi
+          unzip -q c.zip && ls
+          [ -d "$COCOS" ] || mv "$(ls -d cocos2d-x-2.2.6* | head -1)" "$COCOS"
+          ls "$COCOS/cocos2dx/platform/third_party/android/prebuilt"
 
       - name: Android NDK r9d
         run: |
