@@ -66,6 +66,14 @@ jobs:
           a=P+'AtlasPlistToolScene.cpp'; t=open(a,encoding='utf-8',errors='replace',newline='').read()
           t=t.replace('std::sort(frames.begin(), frames.end(), [](','std::sort(frames.begin(), frames.end(), [this](')
           open(a,'w',encoding='utf-8',newline='').write(t)
+          if 'GetCurrentProcessId' not in open(w).read():
+              s=open(w).read(); i=s.rfind('enum { kCCTouchCursorNone')
+              s=s[:i]+'inline DWORD GetCurrentProcessId() { return (DWORD)getpid(); }\ninline HANDLE GetCurrentProcess() { return (HANDLE)1; }\ninline HANDLE GetCurrentThread() { return (HANDLE)1; }\ninline DWORD GetCurrentThreadId() { return 1; }\ninline UINT SetErrorMode(UINT) { return 0; }\n'+s[i:]
+              open(w,'w').write(s)
+          ad=P+'android/AppDelegate_android.cpp'; s=open(ad).read()
+          if 'void CloseSplash()' not in s:
+              s=s.replace('extern void SplashSetProgress(float progress);\n','').replace('USING_NS_CC;\n','void SplashSetProgress(float) {}\nvoid CloseSplash() {}\nUSING_NS_CC;\n',1)
+              open(ad,'w').write(s)
           PY
           cp kit/jni/Android.mk kit/jni/Application.mk "$P/proj.android/jni/"
 
