@@ -18,8 +18,8 @@ jobs:
       - name: Инструменты
         run: sudo apt-get update && sudo apt-get install -y python2 unzip bzip2 curl
 
-      - name: Скачать файлы из релиза "Data" (Classes.zip, MFM_DATA.zip, mfm-android-port-kit.zip)
-        run: gh release download Data --repo "Mutant-Fridge-mayhem-recomp" --dir dl && ls -la dl
+      - name: Скачать файлы из релиза "data" (Classes.zip, MFM_DATA.zip, mfm-android-port-kit.zip)
+        run: gh release download data --repo "www.github.com/arlan7m-dot/Mutant-Fridge-mayhem-recomp" --dir dl && ls -la dl
 
       - name: Cocos2d-x 2.2.6
         run: |
