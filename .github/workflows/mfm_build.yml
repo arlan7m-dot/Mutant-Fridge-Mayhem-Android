@@ -98,6 +98,117 @@ jobs:
                   p = P + f; t = open(p, encoding='utf-8', errors='replace', newline='').read(); n = r2.sub('((void)0)', r1.sub('false', t))
                   if n != t: open(p, 'w', encoding='utf-8', newline='').write(n); print('fullscreen-патч:', f)
           PY2
+          cat > "$P/Classes/android/AndroidInput.cpp" <<'ANDROIDINPUT'
+          // Экранное управление: касания -> «нажатия клавиш» для шима GetAsyncKeyState.
+          #include "AndroidInput.h"
+          #include "cocos2d.h"
+          #include "HelloWorldScene.h"
+          #include <jni.h>
+          #include "platform/android/jni/JniHelper.h"
+          #define MFM_ACTIVITY_CLASS "com/mfm/game/MFM"   // замени на свой package/Activity
+          USING_NS_CC;
+
+          void mfmOpenUrl(const char* url) {
+              JniMethodInfo t;
+              if (JniHelper::getStaticMethodInfo(t, MFM_ACTIVITY_CLASS, "openUrl", "(Ljava/lang/String;)V")) {
+                  jstring s = t.env->NewStringUTF(url);
+                  t.env->CallStaticVoidMethod(t.classID, t.methodID, s);
+                  t.env->DeleteLocalRef(s); t.env->DeleteLocalRef(t.classID);
+              }
+          }
+          namespace {
+          struct Btn { const char* label; float x, y, r; int vk; int touch; };
+          class Overlay : public CCLayer {
+          public:
+              CCDrawNode* draw; CCNode* labels; int joyTouch; CCPoint joyBase, joyVec; Btn btns[10]; int nbtn; int active; bool wasShown;
+              CREATE_FUNC(Overlay);
+              bool init() {
+                  if (!CCLayer::init()) return false;
+                  joyTouch = -1; joyBase = ccp(170, 170); joyVec = CCPointZero; active = 0; wasShown = false;
+                  Btn b[] = { {"ATK", 1120, 150, 80, VK_SPACE, -1}, {"Z", 980, 110, 52, 'Z', -1}, {"X", 1150, 300, 52, 'X', -1},
+                              {"C", 990, 250, 52, 'C', -1}, {"1", 520, 665, 36, '1', -1}, {"2", 640, 665, 36, '2', -1},
+                              {"3", 760, 665, 36, '3', -1}, {"II", 1230, 670, 36, 'P', -1} };
+                  nbtn = 8; for (int i = 0; i < nbtn; i++) btns[i] = b[i];
+                  draw = CCDrawNode::create(); addChild(draw);
+                  labels = CCNode::create(); addChild(labels);
+                  for (int i = 0; i < nbtn; i++) {
+                      CCLabelTTF* l = CCLabelTTF::create(btns[i].label, "Arial", btns[i].r * 0.6f);
+                      l->setPosition(ccp(btns[i].x, btns[i].y)); l->setOpacity(200); labels->addChild(l);
+                  }
+                  draw->setVisible(false); labels->setVisible(false);   // в меню кнопок нет
+                  setTouchEnabled(true); scheduleUpdate();
+                  return true;
+              }
+              bool inGame() {
+                  CCScene* s = CCDirector::sharedDirector()->getRunningScene();
+                  if (!s) return false;
+                  CCArray* ch = s->getChildren(); if (!ch) return false;
+                  CCObject* o; CCARRAY_FOREACH(ch, o) { HelloWorld* hw = dynamic_cast<HelloWorld*>(o); if (hw) return hw->mfmShowTouchControls(); }  // false при паузе/победе/поражении
+                  return false;
+              }
+              void setKey(int vk, bool down) { mfm_android::keys()[vk & 255] = down ? 1 : 0; }
+              void update(float) {
+                  CCSize fs = CCEGLView::sharedOpenGLView()->getFrameSize();
+                  mfm_android::cursor()[2] = fs.width; mfm_android::cursor()[3] = fs.height;
+                  bool show = inGame(); draw->setVisible(show); labels->setVisible(show);
+                  if (!show) { if (wasShown || joyTouch != -1) releaseAll(); wasShown = false; return; }
+                  wasShown = true;
+                  draw->clear();
+                  draw->drawDot(joyBase, 110, ccc4f(1, 1, 1, 0.18f));
+                  draw->drawDot(joyBase + joyVec * 80, 45, ccc4f(1, 1, 1, 0.45f));
+                  for (int i = 0; i < nbtn; i++)
+                      draw->drawDot(ccp(btns[i].x, btns[i].y), btns[i].r, btns[i].touch >= 0 ? ccc4f(1, 0.4f, 0.4f, 0.6f) : ccc4f(1, 1, 1, 0.22f));
+              }
+              void releaseAll() {
+                  joyTouch = -1; joyVec = CCPointZero;
+                  for (int i = 0; i < nbtn; i++) { btns[i].touch = -1; setKey(btns[i].vk, false); }
+                  setKey(VK_LEFT, false); setKey(VK_RIGHT, false); setKey(VK_UP, false); setKey(VK_DOWN, false);
+              }
+              void joyUpdate(const CCPoint& p) {
+                  CCPoint d = p - joyBase; float l = ccpLength(d);
+                  if (l > 110) d = d * (110 / l);
+                  joyVec = d * (1.0f / 110);
+                  setKey(VK_LEFT, joyVec.x < -0.3f); setKey(VK_RIGHT, joyVec.x > 0.3f);
+                  setKey(VK_UP, joyVec.y > 0.3f); setKey(VK_DOWN, joyVec.y < -0.3f);
+              }
+              void track(CCTouch* t) { CCPoint p = t->getLocationInView(); mfm_android::cursor()[0] = p.x; mfm_android::cursor()[1] = p.y; }
+              // Игровые слои «поглощают» касания, поэтому слушаем ПЕРВЫМИ (приоритет -10000) и ничего не поглощаем.
+              virtual void registerWithTouchDispatcher() { CCDirector::sharedDirector()->getTouchDispatcher()->addTargetedDelegate(this, -10000, false); }
+              bool ccTouchBegan(CCTouch* t, CCEvent*) {
+                  track(t); active++; setKey(VK_LBUTTON, true);
+                  if (!inGame()) return true;
+                  CCPoint p = t->getLocation();
+                  if (p.x < 450 && p.y < 450 && joyTouch < 0) { joyTouch = t->getID(); joyBase = p; joyUpdate(p); return true; }
+                  for (int i = 0; i < nbtn; i++)
+                      if (btns[i].touch < 0 && ccpDistance(p, ccp(btns[i].x, btns[i].y)) < btns[i].r * 1.2f) { btns[i].touch = t->getID(); setKey(btns[i].vk, true); break; }
+                  return true;
+              }
+              void ccTouchMoved(CCTouch* t, CCEvent*) { track(t); if (t->getID() == joyTouch) joyUpdate(t->getLocation()); }
+              void ccTouchEnded(CCTouch* t, CCEvent*) {
+                  track(t); if (active > 0) active--; if (active == 0) setKey(VK_LBUTTON, false);
+                  if (t->getID() == joyTouch) { joyTouch = -1; joyVec = CCPointZero; joyBase = ccp(170, 170); setKey(VK_LEFT, false); setKey(VK_RIGHT, false); setKey(VK_UP, false); setKey(VK_DOWN, false); }
+                  for (int i = 0; i < nbtn; i++) if (btns[i].touch == t->getID()) { btns[i].touch = -1; setKey(btns[i].vk, false); }
+              }
+              void ccTouchCancelled(CCTouch* t, CCEvent* e) { ccTouchEnded(t, e); }
+          };
+          }
+          void AndroidInput::install() {
+              Overlay* o = Overlay::create();
+              CCDirector::sharedDirector()->setNotificationNode(o);
+              o->onEnter();                      // регистрирует касания и запускает update()
+              o->onEnterTransitionDidFinish();
+          }
+          ANDROIDINPUT
+          python3 - <<'PY3'
+          import os, re
+          P = os.environ['COCOS'] + '/projects/MFM/Classes/'
+          h = P + 'HelloWorldScene.h'; t = open(h, encoding='utf-8', errors='replace', newline='').read()
+          if 'mfmShowTouchControls' not in t:
+              m = re.search(r'class HelloWorld\s*:\s*public\s+cocos2d::CCLayer[^{]*\{(?:\s*friend[^;]*;)*\s*public:', t)
+              assert m, 'class HelloWorld не найден'
+              t = t[:m.end()] + '\n    bool mfmShowTouchControls() const { return !mGamePaused && !mGameOver && !mVictoryTriggered; }  // для экранных кнопок Android\n' + t[m.end():]
+              open(h, 'w', encoding='utf-8', newline='').write(t); print('HelloWorldScene.h: добавлен mfmShowTouchControls')
+          PY3
           cp kit/jni/Android.mk kit/jni/Application.mk "$P/proj.android/jni/"
           sed -i '/CHIPMUNK/d' "$P/proj.android/jni/Application.mk"
           grep -q NDK_TOOLCHAIN_VERSION "$P/proj.android/jni/Application.mk" || echo 'NDK_TOOLCHAIN_VERSION := 4.8' >> "$P/proj.android/jni/Application.mk"
