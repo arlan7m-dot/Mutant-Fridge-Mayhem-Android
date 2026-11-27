@@ -192,8 +192,12 @@ jobs:
           G
           cd "$A"
           mkdir -p "$GITHUB_WORKSPACE/gp" && cp -r "$A"/. "$GITHUB_WORKSPACE/gp/" && cd "$GITHUB_WORKSPACE/gp"
-          printf "rootProject.name='MFM'\npluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\ndependencyResolutionManagement { repositories { google(); mavenCentral() } }\n" > settings.gradle
-          gradle --no-daemon assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
+          printf "pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\ndependencyResolutionManagement { repositories { google(); mavenCentral() } }\nrootProject.name = 'MFM'\n" > settings.gradle
+          # на раннере стоит Gradle 9, а плагин Android 8.1 работает с Gradle 8.x: берём 8.4
+          curl -fL -o "$GITHUB_WORKSPACE/g.zip" https://services.gradle.org/distributions/gradle-8.4-bin.zip
+          unzip -q "$GITHUB_WORKSPACE/g.zip" -d "$GITHUB_WORKSPACE/gradle-dist"
+          set -o pipefail
+          "$GITHUB_WORKSPACE/gradle-dist/gradle-8.4/bin/gradle" --no-daemon assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
           cp build/outputs/apk/debug/*.apk "$GITHUB_WORKSPACE/MFM-debug.apk"
 
       - uses: actions/upload-artifact@v4
