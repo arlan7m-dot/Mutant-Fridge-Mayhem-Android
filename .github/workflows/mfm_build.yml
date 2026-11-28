@@ -100,9 +100,11 @@ jobs:
           PY2
           cat > "$P/Classes/android/AndroidInput.cpp" <<'ANDROIDINPUT'
           // Экранное управление: касания -> «нажатия клавиш» для шима GetAsyncKeyState.
+          // Бой: джойстик + кнопки. Тап по персонажу открывает колесо; в колесе свайп влево/вправо листает, тап по персонажу выбирает.
           #include "AndroidInput.h"
           #include "cocos2d.h"
           #include "HelloWorldScene.h"
+          #include "SwitchScreen.h"
           #include <jni.h>
           #include "platform/android/jni/JniHelper.h"
           #define MFM_ACTIVITY_CLASS "com/mfm/game/MFM"   // замени на свой package/Activity
@@ -118,17 +120,20 @@ jobs:
           }
           namespace {
           struct Btn { const char* label; float x, y, r; int vk; int touch; };
+          struct Pend { int vk; float t; };
           class Overlay : public CCLayer {
           public:
               CCDrawNode* draw; CCNode* labels; int joyTouch; CCPoint joyBase, joyVec; Btn btns[10]; int nbtn; int active; bool wasShown;
+              float now; Pend pend[8]; int npend;
+              int tapId, tapKind; CCPoint tapStart; float tapT0;   // tapKind: 1 - тап по персонажу (открыть колесо), 2 - жест в колесе
               CREATE_FUNC(Overlay);
               bool init() {
                   if (!CCLayer::init()) return false;
                   joyTouch = -1; joyBase = ccp(170, 170); joyVec = CCPointZero; active = 0; wasShown = false;
+                  now = 0; npend = 0; tapId = -1; tapKind = 0; tapT0 = 0;
                   Btn b[] = { {"ATK", 1120, 150, 80, VK_SPACE, -1}, {"Z", 980, 110, 52, 'Z', -1}, {"X", 1150, 300, 52, 'X', -1},
-                              {"C", 990, 250, 52, 'C', -1}, {"1", 520, 665, 36, '1', -1}, {"2", 640, 665, 36, '2', -1},
-                              {"3", 760, 665, 36, '3', -1}, {"II", 1230, 670, 36, 'P', -1} };
-                  nbtn = 8; for (int i = 0; i < nbtn; i++) btns[i] = b[i];
+                              {"C", 990, 250, 52, 'C', -1}, {"II", 1230, 670, 36, 'P', -1} };   // смена персонажа - тапом по персонажу
+                  nbtn = 5; for (int i = 0; i < nbtn; i++) btns[i] = b[i];
                   draw = CCDrawNode::create(); addChild(draw);
                   labels = CCNode::create(); addChild(labels);
                   for (int i = 0; i < nbtn; i++) {
@@ -139,18 +144,23 @@ jobs:
                   setTouchEnabled(true); scheduleUpdate();
                   return true;
               }
-              bool inGame() {
+              HelloWorld* game() {
                   CCScene* s = CCDirector::sharedDirector()->getRunningScene();
-                  if (!s) return false;
-                  CCArray* ch = s->getChildren(); if (!ch) return false;
-                  CCObject* o; CCARRAY_FOREACH(ch, o) { HelloWorld* hw = dynamic_cast<HelloWorld*>(o); if (hw) return hw->mfmShowTouchControls(); }  // false при паузе/победе/поражении
-                  return false;
+                  if (!s) return NULL;
+                  CCArray* ch = s->getChildren(); if (!ch) return NULL;
+                  for (unsigned i = 0; i < ch->count(); i++) { HelloWorld* hw = dynamic_cast<HelloWorld*>(ch->objectAtIndex(i)); if (hw) return hw; }
+                  return NULL;
               }
               void setKey(int vk, bool down) { mfm_android::keys()[vk & 255] = down ? 1 : 0; }
-              void update(float) {
+              void tapKey(int vk) { if (npend < 8) { setKey(vk, true); pend[npend].vk = vk; pend[npend].t = now + 0.12f; npend++; } }
+              void update(float dt) {
+                  now += dt;
+                  for (int i = 0; i < npend;) { if (now >= pend[i].t) { setKey(pend[i].vk, false); pend[i] = pend[--npend]; } else i++; }
                   CCSize fs = CCEGLView::sharedOpenGLView()->getFrameSize();
                   mfm_android::cursor()[2] = fs.width; mfm_android::cursor()[3] = fs.height;
-                  bool show = inGame(); draw->setVisible(show); labels->setVisible(show);
+                  HelloWorld* g = game();
+                  bool show = g && g->mfmShowTouchControls() && !g->mfmSwitchOpen();   // кнопок нет в меню, в паузе и пока открыто колесо
+                  draw->setVisible(show); labels->setVisible(show);
                   if (!show) { if (wasShown || joyTouch != -1) releaseAll(); wasShown = false; return; }
                   wasShown = true;
                   draw->clear();
@@ -160,7 +170,7 @@ jobs:
                       draw->drawDot(ccp(btns[i].x, btns[i].y), btns[i].r, btns[i].touch >= 0 ? ccc4f(1, 0.4f, 0.4f, 0.6f) : ccc4f(1, 1, 1, 0.22f));
               }
               void releaseAll() {
-                  joyTouch = -1; joyVec = CCPointZero;
+                  joyTouch = -1; joyVec = CCPointZero; joyBase = ccp(170, 170);
                   for (int i = 0; i < nbtn; i++) { btns[i].touch = -1; setKey(btns[i].vk, false); }
                   setKey(VK_LEFT, false); setKey(VK_RIGHT, false); setKey(VK_UP, false); setKey(VK_DOWN, false);
               }
@@ -176,16 +186,43 @@ jobs:
               virtual void registerWithTouchDispatcher() { CCDirector::sharedDirector()->getTouchDispatcher()->addTargetedDelegate(this, -10000, false); }
               bool ccTouchBegan(CCTouch* t, CCEvent*) {
                   track(t); active++; setKey(VK_LBUTTON, true);
-                  if (!inGame()) return true;
+                  HelloWorld* g = game(); if (!g) return true;
                   CCPoint p = t->getLocation();
-                  if (p.x < 450 && p.y < 450 && joyTouch < 0) { joyTouch = t->getID(); joyBase = p; joyUpdate(p); return true; }
+                  if (g->mfmSwitchOpen()) {                       // колесо открыто: запоминаем жест
+                      if (tapId < 0) { tapId = t->getID(); tapKind = 2; tapStart = p; tapT0 = now; }
+                      return true;
+                  }
+                  if (!g->mfmShowTouchControls()) return true;
                   for (int i = 0; i < nbtn; i++)
-                      if (btns[i].touch < 0 && ccpDistance(p, ccp(btns[i].x, btns[i].y)) < btns[i].r * 1.2f) { btns[i].touch = t->getID(); setKey(btns[i].vk, true); break; }
+                      if (btns[i].touch < 0 && ccpDistance(p, ccp(btns[i].x, btns[i].y)) < btns[i].r * 1.2f) { btns[i].touch = t->getID(); setKey(btns[i].vk, true); return true; }
+                  if (tapId < 0 && g->mfmTapOnPlayer(p)) { tapId = t->getID(); tapKind = 1; tapStart = p; tapT0 = now; return true; }   // тап по персонажу
+                  if (p.x < 450 && p.y < 450 && joyTouch < 0) { joyTouch = t->getID(); joyBase = p; joyUpdate(p); }
                   return true;
               }
-              void ccTouchMoved(CCTouch* t, CCEvent*) { track(t); if (t->getID() == joyTouch) joyUpdate(t->getLocation()); }
+              void ccTouchMoved(CCTouch* t, CCEvent*) {
+                  track(t);
+                  if (t->getID() == joyTouch) { joyUpdate(t->getLocation()); return; }
+                  if (t->getID() == tapId && tapKind == 1 && ccpDistance(t->getLocation(), tapStart) > 30) {   // палец повёл: это джойстик, а не тап
+                      if (joyTouch < 0 && tapStart.x < 450 && tapStart.y < 450) { joyTouch = tapId; joyBase = tapStart; joyUpdate(t->getLocation()); }
+                      tapId = -1; tapKind = 0;
+                  }
+              }
               void ccTouchEnded(CCTouch* t, CCEvent*) {
                   track(t); if (active > 0) active--; if (active == 0) setKey(VK_LBUTTON, false);
+                  if (t->getID() == tapId) {
+                      CCPoint p = t->getLocation(); float dx = p.x - tapStart.x, dy = p.y - tapStart.y; float dist = ccpDistance(p, tapStart);
+                      HelloWorld* g = game();
+                      if (g && tapKind == 1 && dist < 30 && now - tapT0 < 0.5f && !g->mfmSwitchOpen()) tapKey(VK_SHIFT);   // открыть колесо
+                      else if (g && tapKind == 2 && g->mfmSwitchOpen()) {
+                          if (fabsf(dx) > 70 && fabsf(dx) > fabsf(dy) * 1.2f) tapKey(dx < 0 ? VK_RIGHT : VK_LEFT);   // свайп влево -> вправо, свайп вправо -> влево
+                          else if (dist < 40) {                                                                      // тап по персонажу на колесе -> выбрать
+                              SwitchScreen* sw = g->mfmSwitchScreen();
+                              int c = sw ? sw->mfmCharAt(p) : -1;
+                              if (c >= 0 && c < 3) tapKey('1' + c);
+                          }
+                      }
+                      tapId = -1; tapKind = 0;
+                  }
                   if (t->getID() == joyTouch) { joyTouch = -1; joyVec = CCPointZero; joyBase = ccp(170, 170); setKey(VK_LEFT, false); setKey(VK_RIGHT, false); setKey(VK_UP, false); setKey(VK_DOWN, false); }
                   for (int i = 0; i < nbtn; i++) if (btns[i].touch == t->getID()) { btns[i].touch = -1; setKey(btns[i].vk, false); }
               }
@@ -200,14 +237,86 @@ jobs:
           }
           ANDROIDINPUT
           python3 - <<'PY3'
-          import os, re
+          import os, re, zipfile
           P = os.environ['COCOS'] + '/projects/MFM/Classes/'
-          h = P + 'HelloWorldScene.h'; t = open(h, encoding='utf-8', errors='replace', newline='').read()
+          def rd(f): return open(P + f, encoding='utf-8', errors='replace', newline='').read()
+          def wr(f, t): open(P + f, 'w', encoding='utf-8', newline='').write(t)
+          # --- HelloWorldScene.h: методы для экранного управления
+          t = rd('HelloWorldScene.h')
           if 'mfmShowTouchControls' not in t:
               m = re.search(r'class HelloWorld\s*:\s*public\s+cocos2d::CCLayer[^{]*\{(?:\s*friend[^;]*;)*\s*public:', t)
               assert m, 'class HelloWorld не найден'
-              t = t[:m.end()] + '\n    bool mfmShowTouchControls() const { return !mGamePaused && !mGameOver && !mVictoryTriggered; }  // для экранных кнопок Android\n' + t[m.end():]
-              open(h, 'w', encoding='utf-8', newline='').write(t); print('HelloWorldScene.h: добавлен mfmShowTouchControls')
+              add = '''
+              // ---- Android: экранное управление ----
+              bool mfmShowTouchControls() const { return !mGamePaused && !mGameOver && !mVictoryTriggered; }
+              bool mfmSwitchOpen() const { return mSwitchScreenOpen; }
+              SwitchScreen* mfmSwitchScreen() const { return mSwitchScreen; }
+              bool mfmTapOnPlayer(const cocos2d::CCPoint& w) const {
+                  if (!mPlayerRoot) return false;
+                  cocos2d::CCArray* ch = mPlayerRoot->getChildren(); if (!ch) return false;
+                  float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+                  for (unsigned i = 0; i < ch->count(); ++i) {
+                      cocos2d::CCNode* n = dynamic_cast<cocos2d::CCNode*>(ch->objectAtIndex(i)); if (!n || !n->isVisible()) continue;
+                      cocos2d::CCRect r = n->boundingBox();
+                      cocos2d::CCPoint a = mPlayerRoot->convertToWorldSpace(r.origin);
+                      cocos2d::CCPoint b = mPlayerRoot->convertToWorldSpace(cocos2d::CCPoint(r.getMaxX(), r.getMaxY()));
+                      if (a.x < x0) x0 = a.x; if (b.x < x0) x0 = b.x; if (a.x > x1) x1 = a.x; if (b.x > x1) x1 = b.x;
+                      if (a.y < y0) y0 = a.y; if (b.y < y0) y0 = b.y; if (a.y > y1) y1 = a.y; if (b.y > y1) y1 = b.y;
+                  }
+                  if (x1 < x0) return false;
+                  return w.x > x0 - 40 && w.x < x1 + 40 && w.y > y0 - 30 && w.y < y1 + 30;
+              }
+          '''
+              t = t[:m.end()] + add + t[m.end():]; wr('HelloWorldScene.h', t); print('HelloWorldScene.h: методы добавлены')
+          # --- SwitchScreen: какому персонажу принадлежит касание на колесе
+          h = rd('SwitchScreen.h')
+          if 'mfmCharAt' not in h:
+              h = h.replace('int getSelectedCharIndex() const;', 'int getSelectedCharIndex() const;\n    int mfmCharAt(const cocos2d::CCPoint& worldPoint) const;  // Android: тап по персонажу на колесе (0..2) или -1', 1); wr('SwitchScreen.h', h)
+              c = rd('SwitchScreen.cpp')
+              c += '''
+
+          int SwitchScreen::mfmCharAt(const cocos2d::CCPoint& p) const
+          {
+              if (!mIsOpen) return -1;
+              int best = -1; float bestD = 1e9f;
+              for (int i = 0; i < 3; ++i)
+              {
+                  cocos2d::CCNode* n = mPanels[i].node; if (!n) continue;
+                  cocos2d::CCArray* ch = n->getChildren(); if (!ch) continue;
+                  cocos2d::CCPoint q = n->convertToNodeSpace(p);
+                  float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+                  for (unsigned j = 0; j < ch->count(); ++j)
+                  {
+                      cocos2d::CCNode* c = dynamic_cast<cocos2d::CCNode*>(ch->objectAtIndex(j)); if (!c || !c->isVisible()) continue;
+                      cocos2d::CCRect r = c->boundingBox();
+                      if (r.getMinX() < x0) x0 = r.getMinX(); if (r.getMaxX() > x1) x1 = r.getMaxX();
+                      if (r.getMinY() < y0) y0 = r.getMinY(); if (r.getMaxY() > y1) y1 = r.getMaxY();
+                  }
+                  if (x1 < x0) continue;
+                  if (q.x >= x0 - 15 && q.x <= x1 + 15 && q.y >= y0 - 15 && q.y <= y1 + 15)
+                  {
+                      float d = ccpDistance(q, cocos2d::CCPoint((x0 + x1) * 0.5f, (y0 + y1) * 0.5f));
+                      if (d < bestD) { bestD = d; best = i; }
+                  }
+              }
+              return best >= 0 ? PANEL_TO_CHAR[best] : -1;
+          }
+          '''
+              wr('SwitchScreen.cpp', c); print('SwitchScreen: mfmCharAt добавлен')
+          # --- предзагрузка ВСЕХ звуков (список берём из MFM_DATA.zip)
+          names = []
+          z = zipfile.ZipFile(os.environ['GITHUB_WORKSPACE'] + '/dl/MFM_DATA.zip')
+          for n in z.namelist():
+              f = n.split('/')[-1]
+              if '/audio/sfx/' in '/' + n and f.lower().endswith('.wav') and not f.lower().startswith('music'): names.append(f)   # только короткие эффекты, музыку не грузим
+          names = sorted(set(names))
+          open(P + 'android/SfxList.h', 'w').write('static const char* kAllSfx[] = {\n' + ''.join('    "%s",\n' % n for n in names) + '    0 };\n')
+          ad = P + 'android/AppDelegate_android.cpp'; s = open(ad).read()
+          if 'kAllSfx' not in s:
+              s = s.replace('#include "AndroidInput.h"\n', '#include "AndroidInput.h"\n#include "SfxList.h"\n', 1)
+              s = s.replace('    PlayerSessionData::load();', '    for (int i = 0; kAllSfx[i]; ++i) SimpleAudioEngine::sharedEngine()->preloadEffect(kAllSfx[i]);   // все звуки заранее\n    PlayerSessionData::load();', 1)
+              open(ad, 'w').write(s)
+          print('sfx в списке:', len(names), '| preload в AppDelegate:', 'kAllSfx[i]' in open(ad).read())
           PY3
           cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
           // Видео на Android: проигрывает MP4 штатным VideoView через JNI (Java: com.mfm.game.VideoHelper).
