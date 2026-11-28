@@ -443,6 +443,8 @@ jobs:
                       float d = cocos2d::ccpDistance(w, cocos2d::CCPoint((x0 + x1) * 0.5f, (y0 + y1) * 0.5f));
                       if (d < bestD) { bestD = d; best = i; }
                   }
+                  // сила C может отображаться в слоте X (у персонажа нет X): включается она клавишей C, а не X
+                  if (best == 1 && mCPowerInXSlot[mCurrentCharacterIndex]) best = 2;
                   return best;
               }
               bool mfmTapOnPortrait(const cocos2d::CCPoint& w) const {   // портрет-круг персонажа в правом верхнем углу HUD
@@ -607,6 +609,74 @@ jobs:
               open(p,'w',encoding='utf-8').write('\n'.join(out))
               print(mk,'удалено ссылок:',len(removed),removed[:10])
           PY
+
+      - name: Патч движка (большие текстуры на старых видеочипах)
+        run: |
+          python3 - <<'PYTEX'
+          import os, re
+          p = os.environ['COCOS'] + '/cocos2dx/textures/CCTexture2D.cpp'
+          s = open(p, encoding='utf-8', errors='replace', newline='').read()
+          if 'MFM: слишком большая текстура' in s:
+              print('патч текстур уже применён')
+          else:
+              pat = re.compile(r'if\s*\(\s*imageWidth\s*>\s*maxTextureSize\s*\|\|\s*imageHeight\s*>\s*maxTextureSize\s*\)\s*\{.*?return false;\s*\}', re.S)
+              new = r'''if (imageWidth > maxTextureSize || imageHeight > maxTextureSize)
+              {
+                  // MFM: слишком большая текстура для этого GPU: уменьшаем её в 2/4/8 раз вместо чёрного квадрата.
+                  // Размеры (pixelsWide/High) оставляем исходными, поэтому прямоугольники спрайтов из .plist не меняются.
+                  unsigned int f = 2;
+                  while ((imageWidth / f > maxTextureSize || imageHeight / f > maxTextureSize) && f < 16) f *= 2;
+                  unsigned int w2 = imageWidth / f, h2 = imageHeight / f;
+                  unsigned char* srcData = uiImage->getData();
+                  if (srcData && w2 > 0 && h2 > 0 && w2 <= maxTextureSize && h2 <= maxTextureSize)
+                  {
+                      const unsigned int bpp = uiImage->hasAlpha() ? 4 : 3;
+                      const unsigned int area = f * f;
+                      unsigned char* dst = new unsigned char[w2 * h2 * 4];
+                      for (unsigned int y = 0; y < h2; ++y)
+                      {
+                          for (unsigned int x = 0; x < w2; ++x)
+                          {
+                              unsigned int r = 0, g = 0, b = 0, a = 0;
+                              for (unsigned int j = 0; j < f; ++j)
+                              {
+                                  const unsigned char* px = srcData + (((y * f + j) * imageWidth) + x * f) * bpp;
+                                  for (unsigned int i = 0; i < f; ++i, px += bpp)
+                                  {
+                                      unsigned int al = (bpp == 4) ? px[3] : 255;
+                                      r += px[0] * al; g += px[1] * al; b += px[2] * al; a += al;
+                                  }
+                              }
+                              unsigned char* o = dst + (y * w2 + x) * 4;
+                              if (a > 0) { o[0] = (unsigned char)(r / a); o[1] = (unsigned char)(g / a); o[2] = (unsigned char)(b / a); }
+                              else { o[0] = o[1] = o[2] = 0; }
+                              o[3] = (unsigned char)(a / area);
+                          }
+                      }
+                      CCImage* smallImage = new CCImage();
+                      bool imgOk = smallImage->initWithImageData(dst, w2 * h2 * 4, CCImage::kFmtRawData, (int)w2, (int)h2, 8);
+                      delete [] dst;
+                      bool ok = false;
+                      if (imgOk) ok = initWithImage(smallImage);
+                      smallImage->release();
+                      if (ok)
+                      {
+                          m_uPixelsWide = imageWidth; m_uPixelsHigh = imageHeight;
+                          m_tContentSize = CCSizeMake((float)imageWidth, (float)imageHeight);
+                          m_fMaxS = 1.0f; m_fMaxT = 1.0f;
+                          CCLOG("cocos2d: MFM: texture %ux%u downscaled x%u (GPU max %u)", imageWidth, imageHeight, f, maxTextureSize);
+                      }
+                      return ok;
+                  }
+                  CCLOG("cocos2d: WARNING: Image (%u x %u) is bigger than the supported %u x %u", imageWidth, imageHeight, maxTextureSize, maxTextureSize);
+                  return false;
+              }'''
+              n, cnt = pat.subn(lambda m: new, s, count=1)
+              if cnt == 1:
+                  open(p, 'w', encoding='utf-8', newline='').write(n); print('CCTexture2D.cpp: патч больших текстур применён')
+              else:
+                  print('ВНИМАНИЕ: блок проверки размера текстуры не найден в CCTexture2D.cpp (патч не применён)')
+          PYTEX
 
       - name: Компиляция C++ (ndk-build)
         run: |
