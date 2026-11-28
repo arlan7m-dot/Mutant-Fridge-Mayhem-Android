@@ -235,77 +235,6 @@ jobs:
           enum { kCCTouchCursorNone = 0, kCCTouchCursorSizeHorizontal = 1 };  // константы форка движка (курсор мыши на ПК)
           #endif
           WINSHIM
-          cat > "$P/Classes/android/MfmSave.h" <<'MFMSAVE'
-          // Замена CCUserDefault для Android: сохранения лежат в Documents/MutantFridgeMayhem/save.dat
-          // (если нет доступа к памяти - во внутренней папке приложения; при первой возможности переезжают в Documents).
-          #ifndef MFM_SAVE_H
-          #define MFM_SAVE_H
-          #include <string>
-          #include <map>
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <errno.h>
-          #include <sys/stat.h>
-          #include <sys/types.h>
-
-          std::string mfmPrivateDir();   // внутренняя папка приложения (реализовано в AndroidInput.cpp)
-
-          class MfmSave {
-          public:
-              static MfmSave* get() { static MfmSave s; return &s; }
-              bool getBoolForKey(const char* k, bool d = false) { std::string v; return find(k, v) ? (v == "1") : d; }
-              void setBoolForKey(const char* k, bool v) { put(k, v ? "1" : "0"); }
-              int getIntegerForKey(const char* k, int d = 0) { std::string v; return find(k, v) ? atoi(v.c_str()) : d; }
-              void setIntegerForKey(const char* k, int v) { char b[32]; snprintf(b, sizeof b, "%d", v); put(k, b); }
-              float getFloatForKey(const char* k, float d = 0.0f) { std::string v; return find(k, v) ? (float)atof(v.c_str()) : d; }
-              void setFloatForKey(const char* k, float v) { char b[48]; snprintf(b, sizeof b, "%.9g", (double)v); put(k, b); }
-              double getDoubleForKey(const char* k, double d = 0.0) { std::string v; return find(k, v) ? atof(v.c_str()) : d; }
-              void setDoubleForKey(const char* k, double v) { char b[48]; snprintf(b, sizeof b, "%.17g", v); put(k, b); }
-              std::string getStringForKey(const char* k, const std::string& d = "") { std::string v; return find(k, v) ? v : d; }
-              void setStringForKey(const char* k, const std::string& v) { put(k, v); }
-              void flush() { if (dirty_) save(); }
-              std::string docsPath() const { return "/storage/emulated/0/Documents/MutantFridgeMayhem/save.dat"; }
-          private:
-              std::map<std::string, std::string> m_; bool dirty_, loaded_;
-              MfmSave() : dirty_(false), loaded_(false) {}
-              std::string privPath() const { std::string d = mfmPrivateDir(); if (!d.empty() && d[d.size() - 1] != '/') d += '/'; return d + "save.dat"; }
-              bool find(const char* k, std::string& out) { load(); std::map<std::string, std::string>::iterator it = m_.find(k ? k : ""); if (it == m_.end()) return false; out = it->second; return true; }
-              void put(const char* k, const std::string& v) { load(); std::string key = k ? k : ""; std::map<std::string, std::string>::iterator it = m_.find(key); if (it != m_.end() && it->second == v) return; m_[key] = v; dirty_ = true; save(); }
-              static std::string esc(const std::string& s) { std::string o; for (size_t i = 0; i < s.size(); i++) { char c = s[i]; if (c == '\\') o += "\\\\"; else if (c == '\n') o += "\\n"; else if (c == '\r') o += "\\r"; else if (c == '\t') o += "\\t"; else o += c; } return o; }
-              static std::string unesc(const std::string& s) { std::string o; for (size_t i = 0; i < s.size(); i++) { if (s[i] == '\\' && i + 1 < s.size()) { char n = s[++i]; o += (n == 'n') ? '\n' : (n == 'r') ? '\r' : (n == 't') ? '\t' : n; } else o += s[i]; } return o; }
-              static bool readFile(const std::string& path, std::string& out) { FILE* f = fopen(path.c_str(), "rb"); if (!f) return false; char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0) out.append(b, n); fclose(f); return true; }
-              void load() {
-                  if (loaded_) return; loaded_ = true;
-                  std::string data;
-                  if (readFile(docsPath(), data)) {}
-                  else if (readFile(privPath(), data)) dirty_ = true;   // старое сохранение из внутренней папки: перенесём в Documents при записи
-                  size_t pos = 0;
-                  while (pos < data.size()) {
-                      size_t e = data.find('\n', pos); if (e == std::string::npos) e = data.size();
-                      std::string line = data.substr(pos, e - pos); pos = e + 1;
-                      size_t t = line.find('\t'); if (t == std::string::npos) continue;
-                      m_[unesc(line.substr(0, t))] = unesc(line.substr(t + 1));
-                  }
-              }
-              static void mkdirs(const std::string& dir) { for (size_t i = 1; i < dir.size(); i++) if (dir[i] == '/') mkdir(dir.substr(0, i).c_str(), 0777); mkdir(dir.c_str(), 0777); }
-              static bool writeFile(const std::string& path, const std::string& data) {
-                  std::string tmp = path + ".tmp"; FILE* f = fopen(tmp.c_str(), "wb"); if (!f) return false;
-                  bool ok = fwrite(data.data(), 1, data.size(), f) == data.size(); ok = (fclose(f) == 0) && ok;
-                  if (!ok) { remove(tmp.c_str()); return false; }
-                  if (rename(tmp.c_str(), path.c_str()) != 0) { remove(tmp.c_str()); return false; }
-                  return true;
-              }
-              void save() {
-                  std::string data;
-                  for (std::map<std::string, std::string>::const_iterator it = m_.begin(); it != m_.end(); ++it) data += esc(it->first) + "\t" + esc(it->second) + "\n";
-                  std::string docs = docsPath(); mkdirs(docs.substr(0, docs.rfind('/')));
-                  if (writeFile(docs, data)) { dirty_ = false; return; }                 // основное место: Documents
-                  std::string priv = privPath(); mkdirs(priv.substr(0, priv.rfind('/')));
-                  if (writeFile(priv, data)) dirty_ = true;                              // пока нет доступа к памяти: во внутреннюю папку (dirty - перенесём позже)
-              }
-          };
-          #endif
-          MFMSAVE
           python3 - <<'PY'
           import os
           P=os.environ['COCOS']+'/projects/MFM/Classes/'
@@ -587,17 +516,6 @@ jobs:
           if 'Android: касания не запускают' not in e:
               e = e[:m.end()] + '\n    return kHeldActionNone;  // Android: касания не запускают действия редактора (они двигали фон)\n' + e[m.end():]
               wr('HelloWorldEditor.cpp', e); print('HelloWorldEditor.cpp: касания редактора отключены')
-          # --- сохранения: CCUserDefault -> MfmSave (файл в Documents/MutantFridgeMayhem/save.dat)
-          cnt = 0
-          for f in os.listdir(P):
-              if not f.endswith(('.cpp', '.h')) or f == 'AppDelegate.cpp': continue
-              t = rd(f)
-              if 'CCUserDefault' not in t: continue
-              n = t.replace('CCUserDefault::sharedUserDefault()', 'MfmSave::get()').replace('CCUserDefault*', 'MfmSave*')
-              if '#include "MfmSave.h"' not in n:
-                  n = re.sub(r'(#include\s*[<"][^\n]*\n)', '#include "MfmSave.h"\n\\1', n, count=1)
-              wr(f, n); cnt += 1
-          print('CCUserDefault заменён в файлах:', cnt)
           PY3
           cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
           // Видео на Android: проигрывает MP4 штатным VideoView через JNI (Java: com.mfm.game.VideoHelper).
@@ -858,17 +776,12 @@ jobs:
           '''
           open(p,'w').write(s)
           PY
-          # запрос доступа к памяти (для сохранений в Documents)
-          sed -i 's/super.onCreate(savedInstanceState);/super.onCreate(savedInstanceState);\n        if (android.os.Build.VERSION.SDK_INT >= 23) requestPermissions(new String[]{"android.permission.WRITE_EXTERNAL_STORAGE", "android.permission.READ_EXTERNAL_STORAGE"}, 1);/' "$A/src/main/java/com/mfm/game/MFM.java"
-          grep -n "requestPermissions" "$A/src/main/java/com/mfm/game/MFM.java" || echo "ВНИМАНИЕ: onCreate в MFM.java не найден"
           cat > "$A/src/main/AndroidManifest.xml" <<'XML'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-feature android:glEsVersion="0x00020000" android:required="true"/>
             <uses-permission android:name="android.permission.INTERNET"/>
-            <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
-            <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
-            <application android:label="Mutant Fridge Mayhem" android:largeHeap="true" android:hardwareAccelerated="true" android:requestLegacyExternalStorage="true">
+            <application android:label="Mutant Fridge Mayhem" android:largeHeap="true" android:hardwareAccelerated="true">
               <activity android:name="com.mfm.game.MFM" android:exported="true" android:screenOrientation="sensorLandscape"
                 android:theme="@android:style/Theme.NoTitleBar.Fullscreen" android:configChanges="orientation|keyboardHidden|screenSize">
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
