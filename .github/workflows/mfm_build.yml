@@ -209,6 +209,57 @@ jobs:
               t = t[:m.end()] + '\n    bool mfmShowTouchControls() const { return !mGamePaused && !mGameOver && !mVictoryTriggered; }  // для экранных кнопок Android\n' + t[m.end():]
               open(h, 'w', encoding='utf-8', newline='').write(t); print('HelloWorldScene.h: добавлен mfmShowTouchControls')
           PY3
+          cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
+          // Видео на Android: проигрывает MP4 штатным VideoView через JNI (Java: com.mfm.game.VideoHelper).
+          #include "GameVideoPlayer.h"
+          #include <jni.h>
+          #include "platform/android/jni/JniHelper.h"
+          USING_NS_CC;
+
+          static volatile int gVideoState = 0;   // 0 - нет, 1 - играет, 2 - закончилось (или пропущено касанием)
+          static std::string gVideoPath;
+
+          extern "C" JNIEXPORT void JNICALL Java_com_mfm_game_VideoHelper_nativeVideoDone(JNIEnv*, jclass) { gVideoState = 2; }
+
+          static bool callStatic(const char* name, const char* sig, const char* arg) {
+              JniMethodInfo t;
+              if (!JniHelper::getStaticMethodInfo(t, "com/mfm/game/VideoHelper", name, sig)) return false;
+              if (arg) { jstring s = t.env->NewStringUTF(arg); t.env->CallStaticVoidMethod(t.classID, t.methodID, s); t.env->DeleteLocalRef(s); }
+              else t.env->CallStaticVoidMethod(t.classID, t.methodID);
+              t.env->DeleteLocalRef(t.classID);
+              return true;
+          }
+
+          bool GameVideoPlayer::sMFStartupDone = false;
+          GameVideoPlayer::GameVideoPlayer() : mSourceReader(0), mVideoType(0), mFrameBuffer(0), mTexture(0), mSprite(0), mFullScreenSprite(0),
+              mFrameData(0), mFrameWidth(0), mFrameHeight(0), mFrameStride(0), mFrameDuration(0), mTimeAccumulator(0), mPlaying(false),
+              mFinished(false), mFullScreen(false), mMFInitialized(false), mOutputIsNV12(false), mAudioStreamIndex(0), mHasAudio(false),
+              mWaveOut(0), mAudioData(0), mAudioDataSize(0), mAudioPlaying(false) {}
+          GameVideoPlayer::~GameVideoPlayer() {
+              if (gVideoState == 1) { callStatic("stopVideo", "()V", 0); gVideoState = 0; }   // сцену сменили (пропуск) - убрать видео
+          }
+          GameVideoPlayer* GameVideoPlayer::create(const std::string& p) {
+              GameVideoPlayer* v = new GameVideoPlayer(); if (v && v->open(p)) { v->autorelease(); return v; } delete v; return NULL;
+          }
+          bool GameVideoPlayer::open(const std::string& path) { gVideoPath = std::string("MFM_DATA/") + path; return true; }
+          void GameVideoPlayer::play() {
+              mPlaying = true; mFinished = false; gVideoState = 1;
+              if (!callStatic("playVideo", "(Ljava/lang/String;)V", gVideoPath.c_str())) gVideoState = 2;   // нет Java-части: пропустить
+              schedule(schedule_selector(GameVideoPlayer::updateVideoFrame));
+          }
+          void GameVideoPlayer::updateVideoFrame(float) {   // раз в кадр: ждём, пока Java сообщит об окончании
+              if (gVideoState != 2) return;
+              gVideoState = 0;
+              unschedule(schedule_selector(GameVideoPlayer::updateVideoFrame)); mPlaying = false; mFinished = true;
+              if (mFinishedCallback) { VideoFinishedCallback cb = mFinishedCallback; cb(); }
+          }
+          void GameVideoPlayer::pause() {} void GameVideoPlayer::resume() {}
+          void GameVideoPlayer::stop() { if (gVideoState == 1) { callStatic("stopVideo", "()V", 0); gVideoState = 0; } mPlaying = false; }
+          bool GameVideoPlayer::isPlaying() const { return mPlaying; }
+          void GameVideoPlayer::setFullScreen(bool f) { mFullScreen = f; } bool GameVideoPlayer::isFullScreen() const { return mFullScreen; }
+          void GameVideoPlayer::setFinishedCallback(const VideoFinishedCallback& cb) { mFinishedCallback = cb; }
+          void GameVideoPlayer::visit() { CCNode::visit(); }
+          GVPCPP
           cp kit/jni/Android.mk kit/jni/Application.mk "$P/proj.android/jni/"
           sed -i '/CHIPMUNK/d' "$P/proj.android/jni/Application.mk"
           grep -q NDK_TOOLCHAIN_VERSION "$P/proj.android/jni/Application.mk" || echo 'NDK_TOOLCHAIN_VERSION := 4.8' >> "$P/proj.android/jni/Application.mk"
@@ -266,6 +317,77 @@ jobs:
           grep -rl "FloatMath" "$A/src/main/java" | xargs -r sed -i -E '/import android\.util\.FloatMath;/d; s/FloatMath\.(ceil|floor|sqrt|sin|cos)\(/(float)Math.\1(/g'
           grep -rn "FloatMath" "$A/src/main/java" || echo "FloatMath убран"
           cp -r "$P/src/." "$A/src/main/java/"
+          mkdir -p "$A/src/main/java/com/mfm/game"
+          cat > "$A/src/main/java/com/mfm/game/VideoHelper.java" <<'VHJAVA'
+          package com.mfm.game;
+
+          import android.app.Activity;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.FrameLayout;
+          import android.widget.VideoView;
+          import android.media.MediaPlayer;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+
+          public class VideoHelper {
+              private static FrameLayout holder;
+              public static native void nativeVideoDone();
+
+              private static Activity act() { return (Activity) org.cocos2dx.lib.Cocos2dxActivity.getContext(); }
+
+              public static void playVideo(final String asset) {
+                  final Activity a = act();
+                  a.runOnUiThread(new Runnable() { public void run() {
+                      try {
+                          File f = new File(a.getCacheDir(), "video_" + asset.replace('/', '_'));
+                          if (!f.exists() || f.length() == 0) {
+                              InputStream in = a.getAssets().open(asset);
+                              FileOutputStream out = new FileOutputStream(f);
+                              byte[] b = new byte[65536]; int n;
+                              while ((n = in.read(b)) > 0) out.write(b, 0, n);
+                              out.close(); in.close();
+                          }
+                          removeView();
+                          holder = new FrameLayout(a);
+                          holder.setBackgroundColor(0xFF000000);
+                          VideoView vv = new VideoView(a);
+                          holder.addView(vv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+                          a.addContentView(holder, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                          vv.setOnCompletionListener(new MediaPlayer.OnCompletionListener() { public void onCompletion(MediaPlayer mp) { finish(); } });
+                          vv.setOnErrorListener(new MediaPlayer.OnErrorListener() { public boolean onError(MediaPlayer mp, int w, int e) { finish(); return true; } });
+                          View.OnTouchListener skip = new View.OnTouchListener() { public boolean onTouch(View v, MotionEvent ev) {
+                              if (ev.getAction() == MotionEvent.ACTION_DOWN) finish();
+                              return true; } };
+                          holder.setOnTouchListener(skip);
+                          vv.setOnTouchListener(skip);
+                          vv.setVideoPath(f.getAbsolutePath());
+                          vv.start();
+                      } catch (Exception e) {
+                          removeView();
+                          nativeVideoDone();
+                      }
+                  }});
+              }
+
+              private static void finish() { removeView(); nativeVideoDone(); }
+
+              private static void removeView() {
+                  if (holder != null) {
+                      ViewGroup p = (ViewGroup) holder.getParent();
+                      if (p != null) p.removeView(holder);
+                      holder = null;
+                  }
+              }
+
+              public static void stopVideo() {
+                  act().runOnUiThread(new Runnable() { public void run() { removeView(); } });
+              }
+          }
+          VHJAVA
           cp -r "$P/libs/." "$A/src/main/jniLibs/"
           D=$(find "$GITHUB_WORKSPACE" -type d -name MFM_DATA -not -path "*/app/*" | head -1)
           if [ -z "$D" ]; then unzip -q dl/MFM_DATA.zip -d dd; D=$(find dd -type d -name MFM_DATA | head -1); fi
