@@ -279,7 +279,7 @@ jobs:
           PY2
           cat > "$P/Classes/android/AndroidInput.cpp" <<'ANDROIDINPUT'
           // Экранное управление: касания -> «нажатия клавиш» для шима GetAsyncKeyState.
-          // Бой: джойстик + кнопки. Тап по портрету персонажа (правый верхний угол) открывает колесо; в колесе свайп влево/вправо листает, тап по персонажу выбирает.
+          // Бой: левая половина экрана - движение (невидимый стик), правая - атака; способности - иконки HUD слева сверху. Тап по портрету персонажа (правый верхний угол) открывает колесо; в колесе свайп влево/вправо листает, тап по персонажу выбирает.
           #include "AndroidInput.h"
           #include "cocos2d.h"
           #include "HelloWorldScene.h"
@@ -297,9 +297,6 @@ jobs:
                   t.env->DeleteLocalRef(s); t.env->DeleteLocalRef(t.classID);
               }
           }
-          // внутренняя папка приложения (запасной путь для сохранений)
-          std::string mfmPrivateDir() { return CCFileUtils::sharedFileUtils()->getWritablePath(); }
-
           namespace {
           struct Btn { const char* label; float x, y, r; int vk; int touch; };
           struct Pend { int vk; float t; };
@@ -307,15 +304,14 @@ jobs:
           public:
               CCDrawNode* draw; CCNode* labels; int joyTouch; CCPoint joyBase, joyVec; Btn btns[10]; int nbtn; int active; bool wasShown;
               float now; Pend pend[8]; int npend;
-              int tapId, tapKind; CCPoint tapStart; float tapT0;   // tapKind: 1 - тап по персонажу (открыть колесо), 2 - жест в колесе
+              int atkTouch; int tapId, tapKind; CCPoint tapStart; float tapT0;   // tapKind: 1 - тап по персонажу (открыть колесо), 2 - жест в колесе
               CREATE_FUNC(Overlay);
               bool init() {
                   if (!CCLayer::init()) return false;
                   joyTouch = -1; joyBase = ccp(170, 170); joyVec = CCPointZero; active = 0; wasShown = false;
-                  now = 0; npend = 0; tapId = -1; tapKind = 0; tapT0 = 0;
-                  Btn b[] = { {"ATK", 1120, 150, 80, VK_SPACE, -1}, {"Z", 980, 110, 52, 'Z', -1}, {"X", 1150, 300, 52, 'X', -1},
-                              {"C", 990, 250, 52, 'C', -1}, {"II", 1238, 480, 32, 'P', -1} };   // смена персонажа - тапом по персонажу
-                  nbtn = 5; for (int i = 0; i < nbtn; i++) btns[i] = b[i];
+                  now = 0; npend = 0; atkTouch = -1; tapId = -1; tapKind = 0; tapT0 = 0;
+                  Btn b[] = { {"II", 1238, 480, 32, 'P', -1} };   // только пауза; движение/атака - половины экрана, способности - иконки HUD
+                  nbtn = 1; for (int i = 0; i < nbtn; i++) btns[i] = b[i];
                   draw = CCDrawNode::create(); addChild(draw);
                   labels = CCNode::create(); addChild(labels);
                   for (int i = 0; i < nbtn; i++) {
@@ -346,22 +342,20 @@ jobs:
                   if (!show) { if (wasShown || joyTouch != -1) releaseAll(); wasShown = false; return; }
                   wasShown = true;
                   draw->clear();
-                  draw->drawDot(joyBase, 110, ccc4f(1, 1, 1, 0.10f));
-                  draw->drawDot(joyBase + joyVec * 80, 45, ccc4f(1, 1, 1, 0.30f));
                   for (int i = 0; i < nbtn; i++)
                       draw->drawDot(ccp(btns[i].x, btns[i].y), btns[i].r, btns[i].touch >= 0 ? ccc4f(1, 0.4f, 0.4f, 0.6f) : ccc4f(1, 1, 1, 0.13f));
               }
               void releaseAll() {
-                  joyTouch = -1; joyVec = CCPointZero; joyBase = ccp(170, 170);
+                  joyTouch = -1; joyVec = CCPointZero; atkTouch = -1; setKey(VK_SPACE, false);
                   for (int i = 0; i < nbtn; i++) { btns[i].touch = -1; setKey(btns[i].vk, false); }
                   setKey(VK_LEFT, false); setKey(VK_RIGHT, false); setKey(VK_UP, false); setKey(VK_DOWN, false);
               }
               void joyUpdate(const CCPoint& p) {
                   CCPoint d = p - joyBase; float l = ccpLength(d);
-                  if (l > 110) d = d * (110 / l);
-                  joyVec = d * (1.0f / 110);
-                  setKey(VK_LEFT, joyVec.x < -0.3f); setKey(VK_RIGHT, joyVec.x > 0.3f);
-                  setKey(VK_UP, joyVec.y > 0.3f); setKey(VK_DOWN, joyVec.y < -0.3f);
+                  if (l > 80) d = d * (80 / l);
+                  joyVec = d * (1.0f / 80);
+                  setKey(VK_LEFT, joyVec.x < -0.25f); setKey(VK_RIGHT, joyVec.x > 0.25f);
+                  setKey(VK_UP, joyVec.y > 0.25f); setKey(VK_DOWN, joyVec.y < -0.25f);
               }
               void track(CCTouch* t) { CCPoint p = t->getLocationInView(); mfm_android::cursor()[0] = p.x; mfm_android::cursor()[1] = p.y; }
               // Игровые слои «поглощают» касания, поэтому слушаем ПЕРВЫМИ (приоритет -10000) и ничего не поглощаем.
@@ -375,19 +369,19 @@ jobs:
                       return true;
                   }
                   if (!g->mfmShowTouchControls()) return true;
-                  for (int i = 0; i < nbtn; i++)
-                      if (btns[i].touch < 0 && ccpDistance(p, ccp(btns[i].x, btns[i].y)) < btns[i].r * 1.2f) { btns[i].touch = t->getID(); setKey(btns[i].vk, true); return true; }
-                  if (tapId < 0 && g->mfmTapOnPortrait(p)) { tapId = t->getID(); tapKind = 1; tapStart = p; tapT0 = now; return true; }   // тап по портрету персонажа (правый верхний угол)
-                  if (p.x < 450 && p.y < 450 && joyTouch < 0) { joyTouch = t->getID(); joyBase = p; joyUpdate(p); }
+                  for (int i = 0; i < nbtn; i++)                       // 1) пауза
+                      if (btns[i].touch < 0 && ccpDistance(p, ccp(btns[i].x, btns[i].y)) < btns[i].r * 1.3f) { btns[i].touch = t->getID(); setKey(btns[i].vk, true); return true; }
+                  int ab = g->mfmAbilityAt(p);                         // 2) иконки способностей слева сверху: Z / X / C
+                  if (ab >= 0) { tapKey(ab == 0 ? 'Z' : ab == 1 ? 'X' : 'C'); return true; }
+                  if (tapId < 0 && g->mfmTapOnPortrait(p)) { tapId = t->getID(); tapKind = 1; tapStart = p; tapT0 = now; return true; }   // 3) портрет справа сверху -> колесо
+                  if (p.x < 640) { if (joyTouch < 0) { joyTouch = t->getID(); joyBase = p; joyVec = CCPointZero; } }   // 4) левая половина: движение (невидимый стик)
+                  else if (atkTouch < 0) { atkTouch = t->getID(); setKey(VK_SPACE, true); }                            // 5) правая половина: атака (пока палец прижат)
                   return true;
               }
               void ccTouchMoved(CCTouch* t, CCEvent*) {
                   track(t);
                   if (t->getID() == joyTouch) { joyUpdate(t->getLocation()); return; }
-                  if (t->getID() == tapId && tapKind == 1 && ccpDistance(t->getLocation(), tapStart) > 30) {   // палец повёл: это джойстик, а не тап
-                      if (joyTouch < 0 && tapStart.x < 450 && tapStart.y < 450) { joyTouch = tapId; joyBase = tapStart; joyUpdate(t->getLocation()); }
-                      tapId = -1; tapKind = 0;
-                  }
+                  if (t->getID() == tapId && tapKind == 1 && ccpDistance(t->getLocation(), tapStart) > 30) { tapId = -1; tapKind = 0; }   // палец повели: не тап
               }
               void ccTouchEnded(CCTouch* t, CCEvent*) {
                   track(t); if (active > 0) active--; if (active == 0) setKey(VK_LBUTTON, false);
@@ -405,7 +399,8 @@ jobs:
                       }
                       tapId = -1; tapKind = 0;
                   }
-                  if (t->getID() == joyTouch) { joyTouch = -1; joyVec = CCPointZero; joyBase = ccp(170, 170); setKey(VK_LEFT, false); setKey(VK_RIGHT, false); setKey(VK_UP, false); setKey(VK_DOWN, false); }
+                  if (t->getID() == joyTouch) { joyTouch = -1; joyVec = CCPointZero; setKey(VK_LEFT, false); setKey(VK_RIGHT, false); setKey(VK_UP, false); setKey(VK_DOWN, false); }
+                  if (t->getID() == atkTouch) { atkTouch = -1; setKey(VK_SPACE, false); }
                   for (int i = 0; i < nbtn; i++) if (btns[i].touch == t->getID()) { btns[i].touch = -1; setKey(btns[i].vk, false); }
               }
               void ccTouchCancelled(CCTouch* t, CCEvent* e) { ccTouchEnded(t, e); }
@@ -433,6 +428,23 @@ jobs:
               bool mfmShowTouchControls() const { return !mGamePaused && !mGameOver && !mVictoryTriggered; }
               bool mfmSwitchOpen() const { return mSwitchScreenOpen; }
               SwitchScreen* mfmSwitchScreen() const { return mSwitchScreen; }
+              int mfmAbilityAt(const cocos2d::CCPoint& w) const {   // иконки способностей в левом верхнем углу HUD: 0 = Z, 1 = X, 2 = C; -1 если мимо
+                  cocos2d::CCSprite* icons[3] = { mSpecialZIcon, mSpecialXIcon, mSpecialCIcon };
+                  int best = -1; float bestD = 1e9f;
+                  for (int i = 0; i < 3; ++i) {
+                      cocos2d::CCSprite* s = icons[i];
+                      if (!s || !s->isVisible() || !s->getParent()) continue;
+                      cocos2d::CCNode* par = s->getParent();
+                      cocos2d::CCRect r = s->boundingBox();
+                      cocos2d::CCPoint a = par->convertToWorldSpace(r.origin);
+                      cocos2d::CCPoint b = par->convertToWorldSpace(cocos2d::CCPoint(r.getMaxX(), r.getMaxY()));
+                      float x0 = a.x < b.x ? a.x : b.x, x1 = a.x < b.x ? b.x : a.x, y0 = a.y < b.y ? a.y : b.y, y1 = a.y < b.y ? b.y : a.y;
+                      if (w.x < x0 - 22 || w.x > x1 + 22 || w.y < y0 - 22 || w.y > y1 + 22) continue;
+                      float d = cocos2d::ccpDistance(w, cocos2d::CCPoint((x0 + x1) * 0.5f, (y0 + y1) * 0.5f));
+                      if (d < bestD) { bestD = d; best = i; }
+                  }
+                  return best;
+              }
               bool mfmTapOnPortrait(const cocos2d::CCPoint& w) const {   // портрет-круг персонажа в правом верхнем углу HUD
                   if (!mPanelCircle || !mPanelCircle->getParent() || !mPanelCircle->isVisible()) return false;
                   cocos2d::CCNode* par = mPanelCircle->getParent();
