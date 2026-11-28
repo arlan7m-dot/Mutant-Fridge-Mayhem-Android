@@ -350,7 +350,7 @@ jobs:
           PY2
           cat > "$P/Classes/android/AndroidInput.cpp" <<'ANDROIDINPUT'
           // Экранное управление: касания -> «нажатия клавиш» для шима GetAsyncKeyState.
-          // Бой: джойстик + кнопки. Тап по персонажу открывает колесо; в колесе свайп влево/вправо листает, тап по персонажу выбирает.
+          // Бой: джойстик + кнопки. Тап по портрету персонажа (правый верхний угол) открывает колесо; в колесе свайп влево/вправо листает, тап по персонажу выбирает.
           #include "AndroidInput.h"
           #include "cocos2d.h"
           #include "HelloWorldScene.h"
@@ -448,7 +448,7 @@ jobs:
                   if (!g->mfmShowTouchControls()) return true;
                   for (int i = 0; i < nbtn; i++)
                       if (btns[i].touch < 0 && ccpDistance(p, ccp(btns[i].x, btns[i].y)) < btns[i].r * 1.2f) { btns[i].touch = t->getID(); setKey(btns[i].vk, true); return true; }
-                  if (tapId < 0 && g->mfmTapOnPlayer(p)) { tapId = t->getID(); tapKind = 1; tapStart = p; tapT0 = now; return true; }   // тап по персонажу
+                  if (tapId < 0 && g->mfmTapOnPortrait(p)) { tapId = t->getID(); tapKind = 1; tapStart = p; tapT0 = now; return true; }   // тап по портрету персонажа (правый верхний угол)
                   if (p.x < 450 && p.y < 450 && joyTouch < 0) { joyTouch = t->getID(); joyBase = p; joyUpdate(p); }
                   return true;
               }
@@ -504,6 +504,16 @@ jobs:
               bool mfmShowTouchControls() const { return !mGamePaused && !mGameOver && !mVictoryTriggered; }
               bool mfmSwitchOpen() const { return mSwitchScreenOpen; }
               SwitchScreen* mfmSwitchScreen() const { return mSwitchScreen; }
+              bool mfmTapOnPortrait(const cocos2d::CCPoint& w) const {   // портрет-круг персонажа в правом верхнем углу HUD
+                  if (!mPanelCircle || !mPanelCircle->getParent() || !mPanelCircle->isVisible()) return false;
+                  cocos2d::CCNode* par = mPanelCircle->getParent();
+                  cocos2d::CCRect r = mPanelCircle->boundingBox();
+                  cocos2d::CCPoint a = par->convertToWorldSpace(r.origin);
+                  cocos2d::CCPoint b = par->convertToWorldSpace(cocos2d::CCPoint(r.getMaxX(), r.getMaxY()));
+                  float dx = b.x > a.x ? b.x - a.x : a.x - b.x, dy = b.y > a.y ? b.y - a.y : a.y - b.y;
+                  float rad = (dx > dy ? dx : dy) * 0.5f + 24.0f;
+                  return cocos2d::ccpDistance(w, cocos2d::CCPoint((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f)) < rad;
+              }
               bool mfmTapOnPlayer(const cocos2d::CCPoint& w) const {
                   if (!mPlayerRoot) return false;
                   cocos2d::CCArray* ch = mPlayerRoot->getChildren(); if (!ch) return false;
