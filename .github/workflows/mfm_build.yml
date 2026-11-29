@@ -530,20 +530,18 @@ jobs:
           if 'Android: касания не запускают' not in e:
               e = e[:m.end()] + '\n    return kHeldActionNone;  // Android: касания не запускают действия редактора (они двигали фон)\n' + e[m.end():]
               wr('HelloWorldEditor.cpp', e); print('HelloWorldEditor.cpp: касания редактора отключены')
-          # --- таблица лидеров: платформа как фиксированная константа сборки (подпись p НЕ трогаем)
+          # --- таблица лидеров: платформа передаётся ТОЛЬКО параметром ссылки (по просьбе разработчика ПК-порта); подпись p не трогаем
           c = rd('CNMenuLayer.cpp')
-          if 'kSubmitPlatform' not in c:
+          if 'kLeaderboardPlatformQuery' not in c:
               m = re.search(r'(static const char\* LB_SECRET\s*=\s*"[^"]*";[ \t]*\r?\n)', c)
               k = re.search(r'(sprintf_s\(url,[^;]*?uid\.c_str\(\),\s*payload\.c_str\(\)\);[ \t]*\r?\n)', c, re.S)
               assert m and k, 'место формирования ссылки лидерборда не найдено'
-              const = ('// Платформа для таблицы лидеров: значение фиксируется при сборке, на устройстве ничего не определяется\n'
-                       '#if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID)\nstatic const char* kSubmitPlatform = "android";\n'
-                       '#else\nstatic const char* kSubmitPlatform = "windows";\n#endif\n')
-              add = ('#if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID)\n'
-                     '    { size_t n = strlen(url); snprintf(url + n, sizeof(url) - n, "&platform=%s", kSubmitPlatform); }   // только Android; подписанный p не меняется\n'
-                     '#endif\n')
+              nl = '\r\n' if '\r\n' in c else '\n'
+              const = ('#if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID)\nstatic const char* kLeaderboardPlatformQuery = "&platform=android";\n'
+                       '#else\nstatic const char* kLeaderboardPlatformQuery = "";\n#endif\n').replace('\n', nl)
+              add = '    strncat(url, kLeaderboardPlatformQuery, sizeof(url) - strlen(url) - 1);' + nl
               c = c[:m.end()] + const + c[m.end():k.end()] + add + c[k.end():]
-              wr('CNMenuLayer.cpp', c); print('CNMenuLayer.cpp: добавлен platform для Android')
+              wr('CNMenuLayer.cpp', c); print('CNMenuLayer.cpp: параметр платформы добавлен в ссылку')
           PY3
           cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
           // Видео на Android: проигрывает MP4 штатным VideoView через JNI (Java: com.mfm.game.VideoHelper).
