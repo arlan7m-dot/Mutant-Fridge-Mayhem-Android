@@ -123,6 +123,8 @@ jobs:
               inline short* keys() { static short k[256]; return k; }
               inline float* cursor() { static float c[4] = {0, 0, 1280, 720}; return c; } // x, y, frameW, frameH
               inline HWND hwnd() { return (HWND)1; }
+              // аналоговое движение от сенсорного стика: x, y - единичное направление, величина 0..1, active (1 = стик ведёт персонажа)
+              inline float* analog() { static float a[4] = {0, 0, 0, 0}; return a; }
           }
           inline SHORT GetAsyncKeyState(int vk) { return mfm_android::keys()[vk & 255] ? (SHORT)0x8000 : (SHORT)0; }
           inline SHORT GetKeyState(int vk) { return GetAsyncKeyState(vk); }
@@ -346,16 +348,22 @@ jobs:
                       draw->drawDot(ccp(btns[i].x, btns[i].y), btns[i].r, btns[i].touch >= 0 ? ccc4f(1, 0.4f, 0.4f, 0.6f) : ccc4f(1, 1, 1, 0.13f));
               }
               void releaseAll() {
-                  joyTouch = -1; joyVec = CCPointZero; atkTouch = -1; setKey(VK_SPACE, false);
+                  joyTouch = -1; joyVec = CCPointZero; analogOff(); atkTouch = -1; setKey(VK_SPACE, false);
                   for (int i = 0; i < nbtn; i++) { btns[i].touch = -1; setKey(btns[i].vk, false); }
                   setKey(VK_LEFT, false); setKey(VK_RIGHT, false); setKey(VK_UP, false); setKey(VK_DOWN, false);
               }
+              void analogOff() { float* a = mfm_android::analog(); a[0] = a[1] = a[2] = a[3] = 0.0f; }
               void joyUpdate(const CCPoint& p) {
-                  CCPoint d = p - joyBase; float l = ccpLength(d);
-                  if (l > 80) d = d * (80 / l);
-                  joyVec = d * (1.0f / 80);
-                  setKey(VK_LEFT, joyVec.x < -0.25f); setKey(VK_RIGHT, joyVec.x > 0.25f);
-                  setKey(VK_UP, joyVec.y > 0.25f); setKey(VK_DOWN, joyVec.y < -0.25f);
+                  // Аналоговый вектор: направление = нормализованное (палец - точка касания), без привязки к 8 направлениям;
+                  // скорость = min(расстояние / радиус, 1); мёртвая зона 0.12 гасит дрожание у точки касания.
+                  const float radius = 80.0f, deadzone = 0.12f;
+                  CCPoint d = p - joyBase; float dist = ccpLength(d);
+                  float mag = dist / radius; if (mag > 1.0f) mag = 1.0f;
+                  if (dist <= 0.0f || mag < deadzone) { analogOff(); setKey(VK_LEFT, false); setKey(VK_RIGHT, false); setKey(VK_UP, false); setKey(VK_DOWN, false); return; }
+                  float* a = mfm_android::analog();
+                  a[0] = d.x / dist; a[1] = d.y / dist; a[2] = mag; a[3] = 1.0f;
+                  // клавиши нужны только остальному коду (туториал и т.п.), движение их больше не использует
+                  setKey(VK_LEFT, a[0] < -0.38f); setKey(VK_RIGHT, a[0] > 0.38f); setKey(VK_UP, a[1] > 0.38f); setKey(VK_DOWN, a[1] < -0.38f);
               }
               void track(CCTouch* t) { CCPoint p = t->getLocationInView(); mfm_android::cursor()[0] = p.x; mfm_android::cursor()[1] = p.y; }
               // Игровые слои «поглощают» касания, поэтому слушаем ПЕРВЫМИ (приоритет -10000) и ничего не поглощаем.
@@ -374,7 +382,7 @@ jobs:
                   int ab = g->mfmAbilityAt(p);                         // 2) иконки способностей слева сверху: Z / X / C
                   if (ab >= 0) { tapKey(ab == 0 ? 'Z' : ab == 1 ? 'X' : 'C'); return true; }
                   if (tapId < 0 && g->mfmTapOnPortrait(p)) { tapId = t->getID(); tapKind = 1; tapStart = p; tapT0 = now; return true; }   // 3) портрет справа сверху -> колесо
-                  if (p.x < 640) { if (joyTouch < 0) { joyTouch = t->getID(); joyBase = p; joyVec = CCPointZero; } }   // 4) левая половина: движение (невидимый стик)
+                  if (p.x < 640) { if (joyTouch < 0) { joyTouch = t->getID(); joyBase = p; joyVec = CCPointZero; analogOff(); } }   // 4) левая половина: движение (невидимый стик)
                   else if (atkTouch < 0) { atkTouch = t->getID(); setKey(VK_SPACE, true); }                            // 5) правая половина: атака (пока палец прижат)
                   return true;
               }
@@ -399,7 +407,7 @@ jobs:
                       }
                       tapId = -1; tapKind = 0;
                   }
-                  if (t->getID() == joyTouch) { joyTouch = -1; joyVec = CCPointZero; setKey(VK_LEFT, false); setKey(VK_RIGHT, false); setKey(VK_UP, false); setKey(VK_DOWN, false); }
+                  if (t->getID() == joyTouch) { joyTouch = -1; joyVec = CCPointZero; analogOff(); setKey(VK_LEFT, false); setKey(VK_RIGHT, false); setKey(VK_UP, false); setKey(VK_DOWN, false); }
                   if (t->getID() == atkTouch) { atkTouch = -1; setKey(VK_SPACE, false); }
                   for (int i = 0; i < nbtn; i++) if (btns[i].touch == t->getID()) { btns[i].touch = -1; setKey(btns[i].vk, false); }
               }
@@ -542,6 +550,25 @@ jobs:
               add = '    strncat(url, kLeaderboardPlatformQuery, sizeof(url) - strlen(url) - 1);' + nl
               c = c[:m.end()] + const + c[m.end():k.end()] + add + c[k.end():]
               wr('CNMenuLayer.cpp', c); print('CNMenuLayer.cpp: параметр платформы добавлен в ссылку')
+          # --- аналоговое движение: направление и скорость берутся из вектора стика (Android); клавиатура даёт тот же вектор с величиной 1
+          pl = rd('HelloWorldPlayer.cpp')
+          if 'inputMoveMag' not in pl:
+              nl = '\r\n' if '\r\n' in pl else '\n'
+              def ins(text, pattern, add, after=True):
+                  m = re.search(pattern, text)
+                  assert m, 'якорь не найден: ' + pattern[:60]
+                  pos = m.end() if after else m.start()
+                  return text[:pos] + add.replace('\n', nl) + text[pos:]
+              pl = ins(pl, r'float inputMoveY = 0\.0f;[ \t]*\r?\n', '    float inputMoveMag = 1.0f;   // Android: величина аналогового вектора (клавиатура = 1)\n')
+              pl = ins(pl, r"SafeGetAsyncKeyState\('S'\) & 0x8000\) \|\| \(hw::SafeGetAsyncKeyState\(VK_DOWN\) & 0x8000\)\) inputMoveY -= 1\.0f;[ \t]*\r?\n",
+                  '#if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID)\n'
+                  '        {   // сенсорный стик: аналоговый вектор вместо 8 направлений\n'
+                  '            const float* an = mfm_android::analog();\n'
+                  '            if (an[3] > 0.5f && an[2] > 0.0f) { inputMoveX = an[0]; inputMoveY = an[1]; inputMoveMag = an[2]; }\n'
+                  '        }\n'
+                  '#endif\n')
+              pl = ins(pl, r'else speed \*= 0\.25f;[ \t]*\r?\n[ \t]*\}[ \t]*\r?\n', '    speed *= inputMoveMag;   // Android: скорость = базовая * min(расстояние / радиус, 1); для клавиатуры 1\n')
+              wr('HelloWorldPlayer.cpp', pl); print('HelloWorldPlayer.cpp: аналоговое движение добавлено')
           PY3
           cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
           // Видео на Android: проигрывает MP4 штатным VideoView через JNI (Java: com.mfm.game.VideoHelper).
