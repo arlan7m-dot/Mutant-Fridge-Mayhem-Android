@@ -1,5 +1,5 @@
 # Сборка MFM под Android в облаке GitHub. Запуск: вкладка Actions -> "Build MFM APK" -> Run workflow.
-# НЕ проверено: первая сборка скорее всего упадёт, ошибки смотри в Summary запуска.
+# Для обновления поверх старой версии сохраняет постоянный ключ подписи в релизе data (или использует Secret MFM_KEYSTORE_BASE64).
 name: Build MFM APK
 on: workflow_dispatch
 
@@ -11,6 +11,7 @@ jobs:
     timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}
+      MFM_KEYSTORE_BASE64: ${{ secrets.MFM_KEYSTORE_BASE64 }}
       NDK_ROOT: ${{ github.workspace }}/ndk/android-ndk-r9d
       COCOS: ${{ github.workspace }}/cocos2d-x-2.2.6
     steps:
@@ -899,15 +900,27 @@ jobs:
           PYICON
           sed -i 's#<application #<application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" #' "$A/src/main/AndroidManifest.xml"
           else echo "icon.png не найден в релизе data: иконка по умолчанию"; fi
-          # Постоянный ключ подписи: благодаря ему новый APK ставится ПОВЕРХ старого, прогресс не пропадает.
+          # Один и тот же ключ обязателен для обновления APK поверх установленной версии.
+          # Сначала используем ключ из GitHub Actions Secret (если он настроен), иначе —
+          # постоянный файл mfm.keystore из релиза data.
           KS="$GITHUB_WORKSPACE/dl/mfm.keystore"
-          if [ ! -f "$KS" ]; then
-            echo "Ключа подписи ещё нет: создаю его (один раз) и сохраняю в релиз data"
-            mkdir -p "$GITHUB_WORKSPACE/dl"
+          if [ -n "${MFM_KEYSTORE_BASE64:-}" ]; then
+            echo "$MFM_KEYSTORE_BASE64" | base64 --decode > "$KS"
+          elif [ ! -f "$KS" ]; then
+            echo "Ключ подписи отсутствует: создаю его впервые и сохраняю в релиз data"
             keytool -genkeypair -keystore "$KS" -alias mfm -keyalg RSA -keysize 2048 -validity 36500 -storepass mfmstore -keypass mfmstore -dname "CN=Mutant Fridge, O=MFM, C=XX"
-            gh release upload data "$KS" --repo "$GITHUB_REPOSITORY" --clobber || echo "::warning::Не удалось сохранить ключ подписи в релиз data. Следующая сборка получит ДРУГОЙ ключ и не встанет поверх этой."
+            if ! gh release upload data "$KS" --repo "$GITHUB_REPOSITORY" --clobber; then
+              echo "::error::Не удалось сохранить постоянный ключ подписи. Сборка остановлена, чтобы не выпустить APK с временным ключом."
+              exit 1
+            fi
           fi
-          if [ "$(gh repo view "$GITHUB_REPOSITORY" --json isPrivate -q .isPrivate 2>/dev/null)" = "false" ]; then echo "::warning::Репозиторий публичный: ключ подписи в релизе data виден всем. Лучше сделать репозиторий приватным."; fi
+          if ! keytool -list -keystore "$KS" -storepass mfmstore -alias mfm >/dev/null 2>&1; then
+            echo "::error::Ключ подписи отсутствует, повреждён или не соответствует alias/password mfm. Нельзя выпускать APK с новым случайным ключом."
+            exit 1
+          fi
+          if [ -z "${MFM_KEYSTORE_BASE64:-}" ] && [ "$(gh repo view "$GITHUB_REPOSITORY" --json isPrivate -q .isPrivate 2>/dev/null)" = "false" ]; then
+            echo "::warning::Репозиторий публичный: mfm.keystore в релизе data доступен всем. Для защиты перенеси его в GitHub Actions Secret MFM_KEYSTORE_BASE64 и удали файл из публичного релиза."
+          fi
           export MFM_KEYSTORE="$KS"
           cat > "$A/build.gradle" <<'G'
           plugins { id 'com.android.application' version '8.1.4' }
