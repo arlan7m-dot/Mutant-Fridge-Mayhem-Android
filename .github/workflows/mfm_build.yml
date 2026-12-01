@@ -720,35 +720,8 @@ jobs:
           P="$COCOS/projects/MFM/proj.android"
           A="$GITHUB_WORKSPACE/app"; mkdir -p "$A/src/main/java" "$A/src/main/jniLibs" "$A/src/main/assets"
           cp -r "$COCOS/cocos2dx/platform/android/java/src/." "$A/src/main/java/"
-          # Не позволяем Cocos2dxGLSurfaceView перехватывать системные клавиши громкости.
-          # false передаёт VOLUME_UP/DOWN обратно Android для показа системного регулятора.
-          python3 - <<'PYSYSVOL'
-          import os, re
-          root = os.path.join(os.environ['GITHUB_WORKSPACE'], 'app/src/main/java')
-          candidates = []
-          for base, _, files in os.walk(root):
-              for name in files:
-                  if name == 'Cocos2dxGLSurfaceView.java':
-                      candidates.append(os.path.join(base, name))
-          if not candidates:
-              raise SystemExit('Не найден Cocos2dxGLSurfaceView.java')
-          for p in candidates:
-              s = open(p, encoding='utf-8').read()
-              if 'KEYCODE_VOLUME_UP' in s and 'MFM_VOLUME_KEYS_PASS_THROUGH' in s:
-                  print('Клавиши громкости уже пропускаются:', p); continue
-              # Добавляем ранний выход в onKeyDown/onKeyUp, не затрагивая остальные клавиши.
-              for method in ('onKeyDown', 'onKeyUp'):
-                  # Имя параметра берём из сигнатуры (keyCode/pKeyCode зависит от версии Cocos).
-                  pat = re.compile(r'(public\s+boolean\s+' + method + r'\s*\(\s*(?:final\s+)?int\s+(\w+)\s*,[^)]*\)\s*\{)')
-                  def inject_named(m):
-                      k = m.group(2)
-                      return m.group(1) + '\n        // MFM_VOLUME_KEYS_PASS_THROUGH\n        if (' + k + ' == android.view.KeyEvent.KEYCODE_VOLUME_UP || ' + k + ' == android.view.KeyEvent.KEYCODE_VOLUME_DOWN || ' + k + ' == android.view.KeyEvent.KEYCODE_VOLUME_MUTE) return false;'
-                  s, n = pat.subn(inject_named, s, count=1)
-                  if n == 0:
-                      raise SystemExit('Не удалось безопасно вставить пропуск клавиш в ' + method + ' (' + p + ')')
-              open(p, 'w', encoding='utf-8').write(s)
-              print('Cocos2dxGLSurfaceView: системные клавиши громкости пропускаются')
-          PYSYSVOL
+          # Не патчим Cocos2dxGLSurfaceView: сигнатуры onKeyUp различаются между версиями Cocos.
+          # Перехватываем VOLUME_UP/DOWN на уровне Activity через dispatchKeyEvent.
           # android.util.FloatMath удалён из современного Android: заменяем на java.lang.Math
           grep -rl "FloatMath" "$A/src/main/java" | xargs -r sed -i -E '/import android\.util\.FloatMath;/d; s/FloatMath\.(ceil|floor|sqrt|sin|cos)\(/(float)Math.\1(/g'
           grep -rn "FloatMath" "$A/src/main/java" || echo "FloatMath убран"
@@ -915,24 +888,32 @@ jobs:
               '', s, flags=re.MULTILINE
           )
 
-          # В Activity также оставляем обработку системных клавиш Android, не Cocos.
-          if 'MFM_ACTIVITY_VOLUME_KEYS_PASS_THROUGH' not in s:
+          # Управляем системной громкостью мультимедиа напрямую из Activity.
+          # dispatchKeyEvent вызывается до передачи события GLSurfaceView, Cocos его не проглотит.
+          if 'MFM_ACTIVITY_VOLUME_KEYS_ADJUST' not in s:
               idx = s.rstrip().rfind('}')
               if idx < 0: raise SystemExit('Не найдена закрывающая скобка класса MFM')
               methods = """
-              // MFM_ACTIVITY_VOLUME_KEYS_PASS_THROUGH
+              // MFM_ACTIVITY_VOLUME_KEYS_ADJUST
               @Override
-              public boolean onKeyDown(int keyCode, android.view.KeyEvent event) {
-                  if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_MUTE) return false;
-                  return super.onKeyDown(keyCode, event);
-              }
-              @Override
-              public boolean onKeyUp(int keyCode, android.view.KeyEvent event) {
-                  if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_MUTE) return false;
-                  return super.onKeyUp(keyCode, event);
+              public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+                  int keyCode = event.getKeyCode();
+                  if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) {
+                      if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                          android.media.AudioManager am = (android.media.AudioManager) getSystemService(android.content.Context.AUDIO_SERVICE);
+                          if (am != null) {
+                              int direction = (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP)
+                                  ? android.media.AudioManager.ADJUST_RAISE : android.media.AudioManager.ADJUST_LOWER;
+                              am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, direction,
+                                  android.media.AudioManager.FLAG_SHOW_UI | android.media.AudioManager.FLAG_PLAY_SOUND);
+                          }
+                      }
+                      return true;
+                  }
+                  return super.dispatchKeyEvent(event);
               }
               """
-              s = s[:idx] + methods + '\\n' + s[idx:]
+              s = s[:idx] + methods + '\n' + s[idx:]
 
           # Добавляем openUrl только если метода ещё нет.
           if not re.search(r'\bopenUrl\s*\(', s):
@@ -950,7 +931,7 @@ jobs:
 
           with open(p, 'w', encoding='utf-8') as f:
               f.write(s)
-          print('MFM.java подготовлен: кнопки громкости передаются Android')
+          print('MFM.java подготовлен: системная громкость мультимедиа управляется через AudioManager')
           PY
           cat > "$A/src/main/AndroidManifest.xml" <<'XML'
           <?xml version="1.0" encoding="utf-8"?>
