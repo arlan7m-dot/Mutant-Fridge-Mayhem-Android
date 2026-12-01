@@ -580,6 +580,35 @@ jobs:
           sed -i 's#cocosdenshion_static cocos_extension_static#cocosdenshion_static\nLOCAL_STATIC_LIBRARIES := cocos_extension_static#' "$P/proj.android/jni/Android.mk"
           grep -n "STATIC_LIBRARIES" "$P/proj.android/jni/Android.mk"
 
+      - name: Проверить интеграцию combo HUD (не заменять SwitchWheel)
+        run: |
+          set -euo pipefail
+          P="$COCOS/projects/MFM/Classes"
+          test -s "$P/HelloWorldHud.cpp"
+          test -s "$P/SwitchWheel.cpp"
+          test -s "$P/SwitchWheel.h"
+          python3 - <<'PYCOMBO'
+          from pathlib import Path
+          import os
+          p = Path(os.environ["COCOS"]) / "projects/MFM/Classes/HelloWorldHud.cpp"
+          s = p.read_text(encoding="utf-8", errors="replace")
+          # Combo должен использовать один существующий счётчик игры, без второго счётчика.
+          required = {
+              "shared combo counter": "mComboCount",
+              "combo activation threshold": "mComboCount >= 10",
+              "yellow/red/blue fire tiers": '"yellow", "red", "blue"',
+              "fire animation timing": "0.06f",
+              "character combo head": "mPanelComboHead",
+              "character combo eyes": "mPanelComboEyes",
+              "selected character sync": "mCurrentCharacterIndex",
+          }
+          missing = [name for name, token in required.items() if token not in s]
+          if missing:
+              raise SystemExit("::error::В HelloWorldHud.cpp отсутствует combo HUD logic: " + ", ".join(missing))
+          # SwitchWheel остаётся исходником механики выбора персонажа; этот шаг его не меняет.
+          print("Combo HUD проверен: общий mComboCount, огонь и глаза персонажа; SwitchWheel.cpp/.h не заменяются.")
+          PYCOMBO
+
       - name: Исправить Android.mk движка (убрать файлы, которых нет в архиве)
         run: |
           python3 - <<'PY'
