@@ -844,21 +844,36 @@ jobs:
               im.save(f); print('дорисован фон:', os.path.basename(f), 'было', w, 'x', h, '->', W, 'x', H)
           PYFILL
           python3 - <<'PY'
-          import os,re
-          p=os.environ['GITHUB_WORKSPACE']+'/app/src/main/java/com/mfm/game/MFM.java'
-          s=open(p).read(); i=s.rstrip().rfind('}')
-          s=s[:i]+'''
-              // Кнопки громкости телефона должны управлять игровым звуком, а не звонком.
-              @Override
-              public void onCreate(android.os.Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
-                  setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
-              }
+          import os
+          import re
 
-              public static void openUrl(final String u){ try{ android.content.Intent it=new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u)); it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK); getContext().startActivity(it);}catch(Exception e){} }
-          }
-          '''
-          open(p,'w').write(s)
+          p = os.path.join(os.environ['GITHUB_WORKSPACE'], 'app/src/main/java/com/mfm/game/MFM.java')
+          with open(p, 'r', encoding='utf-8') as f:
+              s = f.read()
+
+          # Не перенаправляем кнопки громкости на мультимедийный поток.
+          s = re.sub(
+              r'^\s*setVolumeControlStream\s*\(\s*android\.media\.AudioManager\.STREAM_MUSIC\s*\)\s*;\s*\n?',
+              '', s, flags=re.MULTILINE
+          )
+
+          # Добавляем openUrl только если метода ещё нет.
+          if not re.search(r'\bopenUrl\s*\(', s):
+              i = s.rstrip().rfind('}')
+              if i < 0:
+                  raise SystemExit('Не найдена закрывающая скобка класса MFM')
+              method = "\n    public static void openUrl(final String u) {\n" \
+                       "        try {\n" \
+                       "            android.content.Intent it = new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u));\n" \
+                       "            it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);\n" \
+                       "            getContext().startActivity(it);\n" \
+                       "        } catch (Exception e) {}\n" \
+                       "    }\n"
+              s = s[:i] + method + s[i:]
+
+          with open(p, 'w', encoding='utf-8') as f:
+              f.write(s)
+          print('MFM.java подготовлен: системную громкость не перенаправляем')
           PY
           cat > "$A/src/main/AndroidManifest.xml" <<'XML'
           <?xml version="1.0" encoding="utf-8"?>
