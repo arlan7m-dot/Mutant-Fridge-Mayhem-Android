@@ -431,13 +431,13 @@ jobs:
           h = rd('SwitchWheel.h')
           if 'mfmWantsTouch' not in h:
               assert 'bool isOpen() const { return mOpen; }' in h, 'SwitchWheel.h: isOpen не найден'
-              h = h.replace('bool isOpen() const { return mOpen; }', 'bool isOpen() const { return mOpen; }\n    bool mfmWantsTouch(const cocos2d::CCPoint& p) const;   // Android: это касание заберёт колесо (угол экрана / пауза)', 1)
+              h = h.replace('bool isOpen() const { return mOpen; }', 'bool isOpen() const { return mOpen; }\n    bool mfmWantsTouch(const cocos2d::CCPoint& p);   // Android: это касание заберёт колесо (угол экрана / пауза)', 1)
               wr('SwitchWheel.h', h)
               c = rd('SwitchWheel.cpp')
               nlc = '\r\n' if '\r\n' in c else '\n'
               c += ('''
 
-          bool SwitchWheel::mfmWantsTouch(const cocos2d::CCPoint& p) const
+          bool SwitchWheel::mfmWantsTouch(const cocos2d::CCPoint& p)
           {
               if (!mGame || !isVisible()) return false;
               if (mPauseBtn)
@@ -455,6 +455,16 @@ jobs:
           }
           ''').replace('\n', nlc)
               wr('SwitchWheel.cpp', c); print('SwitchWheel: mfmWantsTouch добавлен')
+          # Убираем const и в уже существующих исходниках из Classes.zip / релиза data.
+          # CCNode::isVisible() в используемой версии Cocos2d-x не является const.
+          h = rd('SwitchWheel.h')
+          c = rd('SwitchWheel.cpp')
+          h2 = h.replace('mfmWantsTouch(const cocos2d::CCPoint& p) const',
+                         'mfmWantsTouch(const cocos2d::CCPoint& p)')
+          c2 = c.replace('SwitchWheel::mfmWantsTouch(const cocos2d::CCPoint& p) const',
+                         'SwitchWheel::mfmWantsTouch(const cocos2d::CCPoint& p)')
+          if h2 != h: wr('SwitchWheel.h', h2); print('SwitchWheel.h: const удалён')
+          if c2 != c: wr('SwitchWheel.cpp', c2); print('SwitchWheel.cpp: const удалён')
           # --- предзагрузка ВСЕХ звуков (список берём из MFM_DATA.zip)
           names = []
           z = zipfile.ZipFile(os.environ['GITHUB_WORKSPACE'] + '/dl/MFM_DATA.zip')
