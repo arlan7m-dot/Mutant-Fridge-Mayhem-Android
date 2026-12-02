@@ -313,12 +313,14 @@ jobs:
               }
           }
           namespace {
+          // Время удержания карточки уровня до показа облачка с лучшим результатом.
+          static const float MFM_LEVEL_CARD_HOLD_SECONDS = 1.0f;
           struct Pend { int vk; float t; };
           class Overlay : public CCLayer {
           public:
               int joyTouch, atkTouch, active; CCPoint joyBase; bool wasActive;
               float now; Pend pend[8]; int npend;
-              int holdId; CCPoint holdStart; float holdT0; bool holdFired;   // долгое нажатие (3 с) = правая кнопка мыши
+              int holdId; CCPoint holdStart; float holdT0; bool holdFired;   // долгое нажатие (1 с) = правая кнопка мыши
               CREATE_FUNC(Overlay);
               bool init() {
                   if (!CCLayer::init()) return false;
@@ -341,7 +343,7 @@ jobs:
                   now += dt;
                   for (int i = 0; i < npend;) { if (now >= pend[i].t) { setKey(pend[i].vk, false); pend[i] = pend[--npend]; } else i++; }
                   mfm_android::cursor()[2] = 1280.0f; mfm_android::cursor()[3] = 720.0f;   // getLocationInView() уже в координатах игры 1280x720
-                  if (holdId != -1 && !holdFired && now - holdT0 >= 3.0f && !game()) {      // 3 секунды без движения, не в бою: как правая кнопка мыши
+                  if (holdId != -1 && !holdFired && now - holdT0 >= MFM_LEVEL_CARD_HOLD_SECONDS && !game()) { // удержание карточки 1 секунду: показать облачко через правый клик
                       holdFired = true; mfm_android::longPress()[1] = 1.0f; tapKey(VK_RBUTTON);
                   }
                   HelloWorld* g = game();
@@ -547,7 +549,7 @@ jobs:
               (r'addChild\(mFullscreenBox, 19\);[ \t]*\r?\n', '        mFullscreenBox->setVisible(false); mFullscreenBox->setPosition(ccp(-5000.0f, -5000.0f));   // на телефоне полноэкранного режима нет'),
               (r'addChild\(mFullscreenLabel, 21\);[ \t]*\r?\n', '        mFullscreenLabel->setVisible(false); mFullscreenLabel->setPosition(ccp(-5000.0f, -5000.0f));')])
           # --- долгое нажатие на карточку уровня (Android): игра сама показывает попап с лучшим результатом по правой кнопке мыши;
-          #     на телефоне её роль играет удержание пальца 3 секунды (оверлей). Отпускание пальца после этого НЕ должно закрывать попап и запускать уровень.
+          #     на телефоне её роль играет удержание пальца 1 секунду (оверлей). Отпускание пальца после этого НЕ должно закрывать попап и запускать уровень.
           cs = rd('ChapterSelectScene.cpp')
           if 'longPress()' not in cs:
               mm = re.search(r'(void ChapterSelectScene::onStageClick\(\)\s*\{\s*\r?\n\s*if \(mTransitioning\) return;[ \t]*\r?\n)', cs)
