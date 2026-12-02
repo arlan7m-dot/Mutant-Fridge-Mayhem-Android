@@ -313,8 +313,6 @@ jobs:
               }
           }
           namespace {
-          // Время удержания карточки уровня до показа облачка с лучшим результатом.
-          static const float MFM_LEVEL_CARD_HOLD_SECONDS = 1.0f;
           struct Pend { int vk; float t; };
           class Overlay : public CCLayer {
           public:
@@ -343,7 +341,7 @@ jobs:
                   now += dt;
                   for (int i = 0; i < npend;) { if (now >= pend[i].t) { setKey(pend[i].vk, false); pend[i] = pend[--npend]; } else i++; }
                   mfm_android::cursor()[2] = 1280.0f; mfm_android::cursor()[3] = 720.0f;   // getLocationInView() уже в координатах игры 1280x720
-                  if (holdId != -1 && !holdFired && now - holdT0 >= MFM_LEVEL_CARD_HOLD_SECONDS && !game()) { // удержание карточки 1 секунду: показать облачко через правый клик
+                  if (holdId != -1 && !holdFired && now - holdT0 >= 1.0f && !game()) {      // 1 секунда без движения, не в бою: как правая кнопка мыши
                       holdFired = true; mfm_android::longPress()[1] = 1.0f; tapKey(VK_RBUTTON);
                   }
                   HelloWorld* g = game();
@@ -737,6 +735,43 @@ jobs:
                   print('ВНИМАНИЕ: блок проверки размера текстуры не найден в CCTexture2D.cpp (патч не применён)')
           PYTEX
 
+      - name: Исправить полное воспроизведение sfx_ending.mp3
+        run: |
+          python3 - <<'PYFIX'
+          import os
+          from pathlib import Path
+
+          p = Path(os.environ["COCOS"]) / "CocosDenshion/android/SimpleAudioEngine.cpp"
+          if not p.is_file():
+              raise SystemExit("Не найден Android SimpleAudioEngine.cpp: " + str(p))
+          s = p.read_text()
+          marker = "// MFM_ANDROID_LONG_ENDING_AUDIO_FIX"
+          if marker not in s:
+              old = """unsigned int SimpleAudioEngine::playEffect(const char* pszFilePath, bool bLoop)
+          {
+              std::string fullPath = getFullPathWithoutAssetsPrefix(pszFilePath);
+              return playEffectJNI(fullPath.c_str(), bLoop);
+          }"""
+              new = """unsigned int SimpleAudioEngine::playEffect(const char* pszFilePath, bool bLoop)
+          {
+              // MFM_ANDROID_LONG_ENDING_AUDIO_FIX
+              // SoundPool обрезает длинные эффекты примерно через 5 секунд.
+              // Финальную заставку воспроизводим через MediaPlayer целиком.
+              if (pszFilePath && std::string(pszFilePath).find("sfx_ending.mp3") != std::string::npos)
+              {
+                  playBackgroundMusic(pszFilePath, bLoop);
+                  return 0; // этот звук не создаёт SoundPool stream
+              }
+
+              std::string fullPath = getFullPathWithoutAssetsPrefix(pszFilePath);
+              return playEffectJNI(fullPath.c_str(), bLoop);
+          }"""
+              if old not in s:
+                  raise SystemExit("Не найден ожидаемый метод SimpleAudioEngine::playEffect; файл не изменён")
+              s = s.replace(old, new, 1)
+              p.write_text(s)
+          print("Готово: sfx_ending.mp3 направлен в MediaPlayer; остальные SFX не затронуты")
+          PYFIX
       - name: Компиляция C++ (ndk-build)
         run: |
           P="$COCOS/projects/MFM/proj.android"
