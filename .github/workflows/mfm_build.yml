@@ -1,6 +1,7 @@
 # Сборка MFM под Android в облаке GitHub. Запуск: вкладка Actions -> "Build MFM APK" -> Run workflow.
 # Для обновления поверх старой версии сохраняет постоянный ключ подписи в релизе data (или использует Secret MFM_KEYSTORE_BASE64).
-name: Build MFM APK - Score Cloud
+# Кнопка "full screen mode" в настройках и в паузе отключена на Android (скрыта и убрана за экран): патч hide_fs в блоке PY3 шага "Создать проект и подготовить исходники".
+name: Build MFM APK
 on: workflow_dispatch
 
 jobs:
@@ -23,13 +24,6 @@ jobs:
 
       - name: Скачать файлы из релиза "data" (Classes.zip, MFM_DATA.zip, mfm-android-port-kit.zip)
         run: gh release download data --repo "$GITHUB_REPOSITORY" --dir dl && ls -la dl
-
-      - name: Проверить архив Classes.zip и механику облачка очков
-        run: |
-          unzip -tq dl/Classes.zip
-          unzip -p dl/Classes.zip Classes/ChapterSelectScene.cpp | grep -q 'mScoreTouchElapsed < 3.0f' || { echo "::error::В release data загружен старый Classes.zip. Замени его на Classes_cloud_longpress.zip, переименованный в Classes.zip."; exit 1; }
-          unzip -p dl/Classes.zip Classes/ChapterSelectScene.h | grep -q 'ChapterSelectScoreTouchDelegate' || { echo "::error::В Classes.zip отсутствует отдельный обработчик касаний облачка."; exit 1; }
-          echo "Проверка пройдена: удержание карточки 3 секунды и отдельный touch delegate найдены."
 
       - name: Cocos2d-x 2.2.6 (полный дистрибутив с готовыми библиотеками)
         run: |
@@ -139,6 +133,8 @@ jobs:
               inline HWND hwnd() { return (HWND)1; }
               // аналоговое движение от сенсорного стика: x, y - единичное направление, величина 0..1, active (1 = стик ведёт персонажа)
               inline float* analog() { static float a[4] = {0, 0, 0, 0}; return a; }
+              // долгое нажатие (имитация правой кнопки мыши): [1] = 1 между срабатыванием и следующим касанием; отпускание пальца тогда не считается кликом
+              inline float* longPress() { static float a[2] = {0, 0}; return a; }
           }
           inline SHORT GetAsyncKeyState(int vk) { return mfm_android::keys()[vk & 255] ? (SHORT)0x8000 : (SHORT)0; }
           inline SHORT GetKeyState(int vk) { return GetAsyncKeyState(vk); }
@@ -322,10 +318,11 @@ jobs:
           public:
               int joyTouch, atkTouch, active; CCPoint joyBase; bool wasActive;
               float now; Pend pend[8]; int npend;
+              int holdId; CCPoint holdStart; float holdT0; bool holdFired;   // долгое нажатие (3 с) = правая кнопка мыши
               CREATE_FUNC(Overlay);
               bool init() {
                   if (!CCLayer::init()) return false;
-                  joyTouch = -1; atkTouch = -1; active = 0; joyBase = CCPointZero; wasActive = false; now = 0; npend = 0;
+                  joyTouch = -1; atkTouch = -1; active = 0; joyBase = CCPointZero; wasActive = false; now = 0; npend = 0; holdId = -1; holdT0 = 0; holdFired = false;
                   setTouchEnabled(true); scheduleUpdate();
                   return true;
               }
@@ -343,8 +340,10 @@ jobs:
               void update(float dt) {
                   now += dt;
                   for (int i = 0; i < npend;) { if (now >= pend[i].t) { setKey(pend[i].vk, false); pend[i] = pend[--npend]; } else i++; }
-                  CCSize fs = CCEGLView::sharedOpenGLView()->getFrameSize();
-                  mfm_android::cursor()[2] = fs.width; mfm_android::cursor()[3] = fs.height;
+                  mfm_android::cursor()[2] = 1280.0f; mfm_android::cursor()[3] = 720.0f;   // getLocationInView() уже в координатах игры 1280x720
+                  if (holdId != -1 && !holdFired && now - holdT0 >= 3.0f && !game()) {      // 3 секунды без движения, не в бою: как правая кнопка мыши
+                      holdFired = true; mfm_android::longPress()[1] = 1.0f; tapKey(VK_RBUTTON);
+                  }
                   HelloWorld* g = game();
                   bool play = g && g->mfmShowTouchControls() && !g->mfmSwitchOpen();   // нет боя, пауза или открыто колесо: управление отпущено
                   if (!play) { if (wasActive || joyTouch != -1 || atkTouch != -1) releaseAll(); wasActive = false; return; }
@@ -368,6 +367,8 @@ jobs:
               virtual void registerWithTouchDispatcher() { CCDirector::sharedDirector()->getTouchDispatcher()->addTargetedDelegate(this, -10000, false); }
               bool ccTouchBegan(CCTouch* t, CCEvent*) {
                   track(t); active++; setKey(VK_LBUTTON, true);
+                  mfm_android::longPress()[1] = 0.0f;                                     // новое касание: прошлое долгое нажатие забыто
+                  if (holdId == -1) { holdId = t->getID(); holdStart = t->getLocation(); holdT0 = now; holdFired = false; }
                   HelloWorld* g = game(); if (!g) return true;
                   CCPoint p = t->getLocation();
                   if (g->mfmSwitchOpen()) return true;                                   // колесо открыто: им управляет само колесо
@@ -380,9 +381,13 @@ jobs:
                   else if (atkTouch < 0) { atkTouch = t->getID(); setKey(VK_SPACE, true); }                                  // правая половина: атака
                   return true;
               }
-              void ccTouchMoved(CCTouch* t, CCEvent*) { track(t); if (t->getID() == joyTouch) joyUpdate(t->getLocation()); }
+              void ccTouchMoved(CCTouch* t, CCEvent*) {
+                  track(t); if (t->getID() == joyTouch) joyUpdate(t->getLocation());
+                  if (t->getID() == holdId && ccpDistance(t->getLocation(), holdStart) > 40.0f) holdId = -1;   // палец сдвинули: не долгое нажатие
+              }
               void ccTouchEnded(CCTouch* t, CCEvent*) {
                   track(t); if (active > 0) active--; if (active == 0) setKey(VK_LBUTTON, false);
+                  if (t->getID() == holdId) holdId = -1;
                   if (t->getID() == joyTouch) { joyTouch = -1; analogOff(); arrowsOff(); }
                   if (t->getID() == atkTouch) { atkTouch = -1; setKey(VK_SPACE, false); }
               }
@@ -525,6 +530,34 @@ jobs:
                   '#endif\n')
               pl = ins(pl, r'else speed \*= 0\.25f;[ \t]*\r?\n[ \t]*\}[ \t]*\r?\n', '    speed *= inputMoveMag;   // Android: скорость = базовая * min(расстояние / радиус, 1); для клавиатуры 1\n')
               wr('HelloWorldPlayer.cpp', pl); print('HelloWorldPlayer.cpp: аналоговое движение добавлено')
+          # --- убрать кнопку "full screen mode" в настройках (Android: полноэкранного режима нет). Объекты остаются (на них есть обращения без проверки), но скрыты и убраны за экран
+          def hide_fs(fname, patterns):
+              t = rd(fname); nl = '\r\n' if '\r\n' in t else '\n'; n = 0
+              for pat, code in patterns:
+                  m = re.search(pat, t)
+                  assert m, fname + ': якорь не найден: ' + pat
+                  add = ('#if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID)\n' + code + '\n#endif\n').replace('\n', nl)
+                  t = t[:m.end()] + add + t[m.end():]; n += 1
+              if 'на телефоне полноэкранного режима нет' not in t: pass
+              wr(fname, t); print(fname + ': кнопка full screen скрыта (' + str(n) + ' вставки)')
+          hide_fs('SettingsScene.cpp', [
+              (r'this->addChild\(mFullscreenBox, 10\);[ \t]*\r?\n', '    mFullscreenBox->setVisible(false); mFullscreenBox->setPosition(ccp(-5000.0f, -5000.0f));   // на телефоне полноэкранного режима нет'),
+              (r'this->addChild\(mFullscreenLabel, 11\);[ \t]*\r?\n', '        mFullscreenLabel->setVisible(false); mFullscreenLabel->setPosition(ccp(-5000.0f, -5000.0f));')])
+          hide_fs('PauseScreen.cpp', [
+              (r'addChild\(mFullscreenBox, 19\);[ \t]*\r?\n', '        mFullscreenBox->setVisible(false); mFullscreenBox->setPosition(ccp(-5000.0f, -5000.0f));   // на телефоне полноэкранного режима нет'),
+              (r'addChild\(mFullscreenLabel, 21\);[ \t]*\r?\n', '        mFullscreenLabel->setVisible(false); mFullscreenLabel->setPosition(ccp(-5000.0f, -5000.0f));')])
+          # --- долгое нажатие на карточку уровня (Android): игра сама показывает попап с лучшим результатом по правой кнопке мыши;
+          #     на телефоне её роль играет удержание пальца 3 секунды (оверлей). Отпускание пальца после этого НЕ должно закрывать попап и запускать уровень.
+          cs = rd('ChapterSelectScene.cpp')
+          if 'longPress()' not in cs:
+              mm = re.search(r'(void ChapterSelectScene::onStageClick\(\)\s*\{\s*\r?\n\s*if \(mTransitioning\) return;[ \t]*\r?\n)', cs)
+              assert mm, 'ChapterSelectScene::onStageClick не найден'
+              nl = '\r\n' if '\r\n' in cs else '\n'
+              add = ('#if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID)\n'
+                     '    if (mfm_android::longPress()[1] != 0.0f) { mfm_android::longPress()[1] = 0.0f; return; }   // палец отпущен после долгого нажатия: попап остаётся, уровень не запускается\n'
+                     '#endif\n').replace('\n', nl)
+              cs = cs[:mm.end()] + add + cs[mm.end():]
+              wr('ChapterSelectScene.cpp', cs); print('ChapterSelectScene.cpp: долгое нажатие на карточку уровня')
           PY3
           cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
           // Видео на Android: проигрывает MP4 штатным VideoView через JNI (Java: com.mfm.game.VideoHelper).
