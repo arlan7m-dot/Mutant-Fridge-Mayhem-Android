@@ -1,5 +1,6 @@
 # Сборка MFM под Android в облаке GitHub. Запуск: вкладка Actions -> "Build MFM APK" -> Run workflow.
 # Для обновления поверх старой версии сохраняет постоянный ключ подписи в релизе data (или использует Secret MFM_KEYSTORE_BASE64).
+# Кнопка "full screen mode" в настройках и в паузе отключена на Android (скрыта и убрана за экран): патч hide_fs в блоке PY3 шага "Создать проект и подготовить исходники".
 name: Build MFM APK
 on: workflow_dispatch
 
@@ -518,6 +519,22 @@ jobs:
                   '#endif\n')
               pl = ins(pl, r'else speed \*= 0\.25f;[ \t]*\r?\n[ \t]*\}[ \t]*\r?\n', '    speed *= inputMoveMag;   // Android: скорость = базовая * min(расстояние / радиус, 1); для клавиатуры 1\n')
               wr('HelloWorldPlayer.cpp', pl); print('HelloWorldPlayer.cpp: аналоговое движение добавлено')
+          # --- убрать кнопку "full screen mode" в настройках (Android: полноэкранного режима нет). Объекты остаются (на них есть обращения без проверки), но скрыты и убраны за экран
+          def hide_fs(fname, patterns):
+              t = rd(fname); nl = '\r\n' if '\r\n' in t else '\n'; n = 0
+              for pat, code in patterns:
+                  m = re.search(pat, t)
+                  assert m, fname + ': якорь не найден: ' + pat
+                  add = ('#if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID)\n' + code + '\n#endif\n').replace('\n', nl)
+                  t = t[:m.end()] + add + t[m.end():]; n += 1
+              if 'на телефоне полноэкранного режима нет' not in t: pass
+              wr(fname, t); print(fname + ': кнопка full screen скрыта (' + str(n) + ' вставки)')
+          hide_fs('SettingsScene.cpp', [
+              (r'this->addChild\(mFullscreenBox, 10\);[ \t]*\r?\n', '    mFullscreenBox->setVisible(false); mFullscreenBox->setPosition(ccp(-5000.0f, -5000.0f));   // на телефоне полноэкранного режима нет'),
+              (r'this->addChild\(mFullscreenLabel, 11\);[ \t]*\r?\n', '        mFullscreenLabel->setVisible(false); mFullscreenLabel->setPosition(ccp(-5000.0f, -5000.0f));')])
+          hide_fs('PauseScreen.cpp', [
+              (r'addChild\(mFullscreenBox, 19\);[ \t]*\r?\n', '        mFullscreenBox->setVisible(false); mFullscreenBox->setPosition(ccp(-5000.0f, -5000.0f));   // на телефоне полноэкранного режима нет'),
+              (r'addChild\(mFullscreenLabel, 21\);[ \t]*\r?\n', '        mFullscreenLabel->setVisible(false); mFullscreenLabel->setPosition(ccp(-5000.0f, -5000.0f));')])
           PY3
           cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
           // Видео на Android: проигрывает MP4 штатным VideoView через JNI (Java: com.mfm.game.VideoHelper).
