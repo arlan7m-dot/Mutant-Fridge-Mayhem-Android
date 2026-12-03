@@ -735,43 +735,6 @@ jobs:
                   print('ВНИМАНИЕ: блок проверки размера текстуры не найден в CCTexture2D.cpp (патч не применён)')
           PYTEX
 
-      - name: Исправить полное воспроизведение sfx_ending.mp3
-        run: |
-          python3 - <<'PYFIX'
-          import os
-          from pathlib import Path
-
-          p = Path(os.environ["COCOS"]) / "CocosDenshion/android/SimpleAudioEngine.cpp"
-          if not p.is_file():
-              raise SystemExit("Не найден Android SimpleAudioEngine.cpp: " + str(p))
-          s = p.read_text()
-          marker = "// MFM_ANDROID_LONG_ENDING_AUDIO_FIX"
-          if marker not in s:
-              old = """unsigned int SimpleAudioEngine::playEffect(const char* pszFilePath, bool bLoop)
-          {
-              std::string fullPath = getFullPathWithoutAssetsPrefix(pszFilePath);
-              return playEffectJNI(fullPath.c_str(), bLoop);
-          }"""
-              new = """unsigned int SimpleAudioEngine::playEffect(const char* pszFilePath, bool bLoop)
-          {
-              // MFM_ANDROID_LONG_ENDING_AUDIO_FIX
-              // SoundPool обрезает длинные эффекты примерно через 5 секунд.
-              // Финальную заставку воспроизводим через MediaPlayer целиком.
-              if (pszFilePath && std::string(pszFilePath).find("sfx_ending.mp3") != std::string::npos)
-              {
-                  playBackgroundMusic(pszFilePath, bLoop);
-                  return 0; // этот звук не создаёт SoundPool stream
-              }
-
-              std::string fullPath = getFullPathWithoutAssetsPrefix(pszFilePath);
-              return playEffectJNI(fullPath.c_str(), bLoop);
-          }"""
-              if old not in s:
-                  raise SystemExit("Не найден ожидаемый метод SimpleAudioEngine::playEffect; файл не изменён")
-              s = s.replace(old, new, 1)
-              p.write_text(s)
-          print("Готово: sfx_ending.mp3 направлен в MediaPlayer; остальные SFX не затронуты")
-          PYFIX
       - name: Компиляция C++ (ndk-build)
         run: |
           P="$COCOS/projects/MFM/proj.android"
@@ -806,6 +769,103 @@ jobs:
           SJ="$A/src/main/java/org/cocos2dx/lib/Cocos2dxSound.java"
           sed -i -E 's/(MAX_SIMULTANEOUS_STREAMS_DEFAULT[[:space:]]*=[[:space:]]*)[0-9]+/\132/; s/new SoundPool\([^,]+,/new SoundPool(32,/' "$SJ"
           grep -n "SoundPool(\|MAX_SIMULTANEOUS" "$SJ" || echo "ВНИМАНИЕ: Cocos2dxSound.java не найден или без SoundPool"
+          # длинные звуки (mp3, например sfx_ending.mp3) играем через MediaPlayer: SoundPool обрезает всё, что после распаковки больше ~1 МБ
+          SJ="$SJ" python3 - <<'PYSND'
+          import os, re
+          p = os.environ['SJ']
+          s = open(p, encoding='utf-8', errors='replace', newline='').read()
+          if 'mfmPlayLong' in s:
+              print('патч длинных звуков уже применён')
+          else:
+              def inject(src, sig_regex, body):
+                  m = re.search(sig_regex, src)
+                  if not m:
+                      print('ВНИМАНИЕ: метод не найден, пропускаю:', sig_regex[:50]); return src
+                  ins = body
+                  for k in range(1, 4):
+                      try: ins = ins.replace('{%d}' % k, m.group(k))
+                      except IndexError: pass
+                  return src[:m.end()] + '\n        ' + ins + src[m.end():]
+              s = inject(s, r'public\s+int\s+playEffect\s*\(\s*(?:final\s+)?String\s+(\w+)\s*,\s*(?:final\s+)?boolean\s+(\w+)\s*\)\s*\{', 'if (mfmIsLong({1})) return mfmPlayLong({1}, {2});')
+              s = inject(s, r'public\s+void\s+stopEffect\s*\(\s*(?:final\s+)?int\s+(\w+)\s*\)\s*\{', 'if (mfmStopLong({1})) return;')
+              s = inject(s, r'public\s+void\s+pauseEffect\s*\(\s*(?:final\s+)?int\s+(\w+)\s*\)\s*\{', 'if (mfmPauseLong({1})) return;')
+              s = inject(s, r'public\s+void\s+resumeEffect\s*\(\s*(?:final\s+)?int\s+(\w+)\s*\)\s*\{', 'if (mfmResumeLong({1})) return;')
+              s = inject(s, r'public\s+void\s+stopAllEffects\s*\(\s*\)\s*\{', 'mfmStopAllLong();')
+              s = inject(s, r'public\s+void\s+pauseAllEffects\s*\(\s*\)\s*\{', 'mfmPauseAllLong();')
+              s = inject(s, r'public\s+void\s+resumeAllEffects\s*\(\s*\)\s*\{', 'mfmResumeAllLong();')
+              s = inject(s, r'public\s+void\s+setEffectsVolume\s*\(\s*(?:final\s+)?float\s+(\w+)\s*\)\s*\{', 'mfmLongVolume = {1};')
+              s = inject(s, r'public\s+void\s+end\s*\(\s*\)\s*\{', 'mfmStopAllLong();')
+              members = '''
+              // ---- MFM: длинные звуки (mp3) играем через MediaPlayer: SoundPool обрезает всё, что после распаковки больше ~1 МБ ----
+              private final java.util.HashMap<Integer, android.media.MediaPlayer> mfmLong = new java.util.HashMap<Integer, android.media.MediaPlayer>();
+              private int mfmNextLongId = 100000;
+              private float mfmLongVolume = 1.0f;
+
+              private boolean mfmIsLong(final String path) { return path != null && path.toLowerCase().endsWith(".mp3"); }
+
+              private int mfmPlayLong(final String path, final boolean loop) {
+                  try {
+                      final android.media.MediaPlayer mp = new android.media.MediaPlayer();
+                      if (path.startsWith("/")) {
+                          mp.setDataSource(path);
+                      } else {
+                          final android.content.res.AssetFileDescriptor afd = Cocos2dxActivity.getContext().getAssets().openFd(path);
+                          mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+                          afd.close();
+                      }
+                      mp.setLooping(loop);
+                      mp.setVolume(mfmLongVolume, mfmLongVolume);
+                      final int id = mfmNextLongId++;
+                      mp.setOnCompletionListener(new android.media.MediaPlayer.OnCompletionListener() {
+                          public void onCompletion(final android.media.MediaPlayer m) {
+                              synchronized (mfmLong) { mfmLong.remove(id); }
+                              try { m.release(); } catch (Exception e) { }
+                          }
+                      });
+                      mp.prepare();
+                      synchronized (mfmLong) { mfmLong.put(id, mp); }
+                      mp.start();
+                      return id;
+                  } catch (Exception e) {
+                      return -1;
+                  }
+              }
+              private boolean mfmStopLong(final int id) {
+                  android.media.MediaPlayer mp; synchronized (mfmLong) { mp = mfmLong.remove(id); }
+                  if (mp == null) return false;
+                  try { mp.stop(); } catch (Exception e) { }
+                  try { mp.release(); } catch (Exception e) { }
+                  return true;
+              }
+              private boolean mfmPauseLong(final int id) {
+                  android.media.MediaPlayer mp; synchronized (mfmLong) { mp = mfmLong.get(id); }
+                  if (mp == null) return false;
+                  try { if (mp.isPlaying()) mp.pause(); } catch (Exception e) { }
+                  return true;
+              }
+              private boolean mfmResumeLong(final int id) {
+                  android.media.MediaPlayer mp; synchronized (mfmLong) { mp = mfmLong.get(id); }
+                  if (mp == null) return false;
+                  try { mp.start(); } catch (Exception e) { }
+                  return true;
+              }
+              private void mfmStopAllLong() {
+                  java.util.ArrayList<android.media.MediaPlayer> all;
+                  synchronized (mfmLong) { all = new java.util.ArrayList<android.media.MediaPlayer>(mfmLong.values()); mfmLong.clear(); }
+                  for (android.media.MediaPlayer mp : all) { try { mp.stop(); } catch (Exception e) { } try { mp.release(); } catch (Exception e) { } }
+              }
+              private void mfmPauseAllLong() {
+                  synchronized (mfmLong) { for (android.media.MediaPlayer mp : mfmLong.values()) { try { if (mp.isPlaying()) mp.pause(); } catch (Exception e) { } } }
+              }
+              private void mfmResumeAllLong() {
+                  synchronized (mfmLong) { for (android.media.MediaPlayer mp : mfmLong.values()) { try { mp.start(); } catch (Exception e) { } } }
+              }
+          '''
+              i = s.rstrip().rfind('}')
+              s = s[:i] + members + s[i:]
+              open(p, 'w', encoding='utf-8', newline='').write(s)
+              print('Cocos2dxSound.java: длинные звуки (mp3) идут через MediaPlayer')
+          PYSND
           cp -r "$P/src/." "$A/src/main/java/"
           mkdir -p "$A/src/main/java/com/mfm/game"
           cat > "$A/src/main/java/com/mfm/game/VideoHelper.java" <<'VHJAVA'
