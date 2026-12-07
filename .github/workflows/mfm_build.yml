@@ -16,6 +16,10 @@ jobs:
       NDK_ROOT: ${{ github.workspace }}/ndk/android-ndk-r9d
       COCOS: ${{ github.workspace }}/cocos2d-x-2.2.6
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
 
@@ -979,6 +983,38 @@ jobs:
           D=$(find "$GITHUB_WORKSPACE" -type d -name MFM_DATA -not -path "*/app/*" | head -1)
           if [ -z "$D" ]; then unzip -q dl/MFM_DATA.zip -d dd; D=$(find dd -type d -name MFM_DATA | head -1); fi
           cp -r "$D" "$A/src/main/assets/MFM_DATA"
+
+          # --- Android: таблицы настройки уровней и сопоставления iOS-сцен
+          # Исходники хранятся в android-data/, а в APK попадают в MFM_DATA/layouts/:
+          #   MFM_DATA/layouts/GameLevelSetup.plist
+          #   MFM_DATA/layouts/ios-pilot-mapping.plist
+          # GameLevelSetup.plist.txt нужно переименовать в GameLevelSetup.plist.
+          SPAWN_DATA="$GITHUB_WORKSPACE/android-data"
+          SPAWN_ASSETS="$A/src/main/assets/MFM_DATA/layouts"
+          mkdir -p "$SPAWN_ASSETS"
+          for f in GameLevelSetup.plist ios-pilot-mapping.plist; do
+            if [ ! -s "$SPAWN_DATA/$f" ]; then
+              echo "::error::Не найден $SPAWN_DATA/$f. Добавь оба plist в папку android-data репозитория."
+              exit 1
+            fi
+            cp "$SPAWN_DATA/$f" "$SPAWN_ASSETS/$f"
+            echo "Добавлена таблица уровней: $f"
+          done
+
+          python3 - <<'PYSPAWN'
+          import os
+          import plistlib
+
+          root = os.environ["GITHUB_WORKSPACE"]
+          assets = os.path.join(root, "app/src/main/assets/MFM_DATA/layouts")
+          for name in ("GameLevelSetup.plist", "ios-pilot-mapping.plist"):
+              path = os.path.join(assets, name)
+              with open(path, "rb") as f:
+                  data = plistlib.load(f)
+              if not isinstance(data, (dict, list)) or not data:
+                  raise SystemExit("::error::Некорректная или пустая структура plist: " + name)
+              print("plist OK:", name, "| root:", type(data).__name__)
+          PYSPAWN
           # обновлённые спрайты разработчика: файлы из релиза data перекрывают те, что внутри MFM_DATA.zip
           for f in mfm-game-sprites.plist mfm-game-sprites.png; do
             if [ -f "$GITHUB_WORKSPACE/dl/$f" ]; then
