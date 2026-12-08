@@ -58,40 +58,26 @@ jobs:
           python2 create_project.py -project MFM -package com.mfm.game -language cpp
           cd "$GITHUB_WORKSPACE"
           mkdir -p kit src && unzip -q dl/mfm-android-port-kit.zip -d kit && unzip -q dl/Classes.zip -d src
-          # файлы .cpp/.h из релиза data перекрывают такие же в Classes.zip, но только если они НОВЕЕ Classes.zip (старые отдельные файлы игнорируются)
-                    # Файлы разработчика: отсутствующие добавляем независимо от даты.
-          gh release view data --repo "$GITHUB_REPOSITORY" --json assets > assets.json 2>/dev/null || echo '{"assets":[]}' > assets.json
+          # Отдельные файлы разработчика из релиза data имеют приоритет над Classes.zip.
+          # Не сравниваем даты: старый timestamp не означает, что исходник не нужен.
+          mkdir -p src/Classes
           for f in dl/*.cpp dl/*.h; do
-            [ -f "$f" ] || continue
-            n="$(basename "$f")"
-            if [ ! -s "src/Classes/$n" ]; then
+            if [ -f "$f" ]; then
               cp "$f" src/Classes/
-              echo "добавлен отсутствующий файл: $n"
-            elif python3 - "$f" <<'PYAGE'
-          import json, os, sys
-          n = os.path.basename(sys.argv[1])
-          a = {x['name']: x.get('updatedAt', '') for x in json.load(open('assets.json')).get('assets', [])}
-          z, f = a.get('Classes.zip', ''), a.get(n, '')
-          sys.exit(1 if (z and f and f < z) else 0)
-          PYAGE
-            then
-              cp "$f" src/Classes/
-              echo "обновлён файл разработчика: $n"
-            else
-              echo "сохранён файл из Classes.zip: $n"
+              echo "файл разработчика подключён: $(basename "$f")"
             fi
           done
           P="$COCOS/projects/MFM"
           python3 kit/port_classes.py src/Classes "$P/Classes"
-                    # Проверяем наличие файлов SwitchWheel до дальнейших патчей.
+          # port_classes.py может не перенести отдельные файлы колеса. Восстанавливаем их
+          # из подготовленного набора исходников, не заменяя существующие файлы проекта.
           for f in SwitchWheel.cpp SwitchWheel.h; do
             if [ ! -s "$P/Classes/$f" ]; then
-              src="$(find src/Classes -type f -name "$f" -print -quit)"
-              if [ -n "$src" ]; then
-                cp "$src" "$P/Classes/$f"
-                echo "восстановлен отсутствующий файл: $f"
+              if [ -s "src/Classes/$f" ]; then
+                cp "src/Classes/$f" "$P/Classes/$f"
+                echo "восстановлен $f из Classes.zip/релиза data"
               else
-                echo "::error::Не найден обязательный файл $f"
+                echo "::error::Не найден $f ни в проекте, ни в src/Classes. Добавь его в Classes.zip или отдельным asset релиза data."
                 exit 1
               fi
             fi
@@ -330,7 +316,6 @@ jobs:
           #include "AndroidInput.h"
           #include "cocos2d.h"
           #include "HelloWorldScene.h"
-          #include "SwitchWheel.h"
           #include <jni.h>
           #include "platform/android/jni/JniHelper.h"
           #define MFM_ACTIVITY_CLASS "com/mfm/game/MFM"   // замени на свой package/Activity
@@ -404,8 +389,7 @@ jobs:
                   HelloWorld* g = game(); if (!g) return true;
                   CCPoint p = t->getLocation();
                   if (g->mfmSwitchOpen()) return true;                                   // колесо открыто: им управляет само колесо
-                  SwitchWheel* w = g->mfmSwitchWheel();
-                  if (w && w->mfmWantsTouch(p)) return true;                             // правый верхний угол и кнопка паузы - колесо
+                  if (p.x >= 890.0f && p.y >= 360.0f) return true;                      // зона колеса SwitchWheel: оверлей не перехватывает касание
                   if (!g->mfmShowTouchControls()) return true;
                   int ab = g->mfmAbilityAt(p);                                           // иконки способностей слева сверху: Z / X / C
                   if (ab >= 0) { tapKey(ab == 0 ? 'Z' : ab == 1 ? 'X' : 'C'); return true; }
@@ -440,6 +424,20 @@ jobs:
           def wr(f, t): open(P + f, 'w', encoding='utf-8', newline='').write(t)
           # --- HelloWorldScene.h: методы для экранного управления
           t = rd('HelloWorldScene.h')
+          # SwitchWheel должен иметь доступ к закрытым полям HelloWorld (текущий персонаж,
+          # разблокировки и массивы игроков/здоровья), которые использует его исходная логика.
+          if 'friend class SwitchWheel;' not in t:
+              t2, n = re.subn(r'(class HelloWorld\s*:\s*public\s+cocos2d::CCLayer[^{}]*\{)',
+                              r'\1\n    friend class SwitchWheel;', t, count=1)
+              assert n == 1, 'Не удалось добавить friend class SwitchWheel в HelloWorldScene.h'
+              t = t2
+          if not re.search(r'^class SwitchWheel;', t, re.M):
+              t2, n = re.subn(r'(class HelloWorld\s*:\s*public\s+cocos2d::CCLayer)',
+                              'class SwitchWheel;\n\\1', t, count=1)
+              assert n == 1, 'Не удалось добавить предварительное объявление SwitchWheel'
+              t = t2
+          # Удаляем ошибочный getter: он обращался к mSwitchWheel, которого в HelloWorld нет.
+          t = re.sub(r'^\s*SwitchWheel\*\s*mfmSwitchWheel\(\)\s*const\s*\{\s*return\s+mSwitchWheel;\s*\}[^\n]*\n', '', t, flags=re.M)
           if 'mfmShowTouchControls' not in t:
               m = re.search(r'class HelloWorld\s*:\s*public\s+cocos2d::CCLayer[^{]*\{(?:\s*friend[^;]*;)*\s*public:', t)
               assert m, 'class HelloWorld не найден'
@@ -447,7 +445,6 @@ jobs:
               // ---- Android: экранное управление ----
               bool mfmShowTouchControls() const { return !mGamePaused && !mGameOver && !mVictoryTriggered; }
               bool mfmSwitchOpen() const { return mSwitchScreenOpen; }
-              SwitchWheel* mfmSwitchWheel() const { return mSwitchWheel; }   // колесо выбора персонажа (iOS-стиль): само принимает касания
               int mfmAbilityAt(const cocos2d::CCPoint& w) const {   // иконки способностей в левом верхнем углу HUD: 0 = Z, 1 = X, 2 = C; -1 если мимо
                   cocos2d::CCSprite* icons[3] = { mSpecialZIcon, mSpecialXIcon, mSpecialCIcon };
                   int best = -1; float bestD = 1e9f;
@@ -469,16 +466,15 @@ jobs:
               }
           '''
               t = t[:m.end()] + add + t[m.end():]
-              if not re.search(r'^class SwitchWheel;', t, re.M):   # friend-объявление не считается: нужно настоящее предварительное объявление
-                  t = re.sub(r'(class HelloWorld\s*:\s*public\s+cocos2d::CCLayer)', 'class SwitchWheel;\n\\1', t, count=1)
-              wr('HelloWorldScene.h', t); print('HelloWorldScene.h: методы добавлены')
-          # --- SwitchWheel (колесо в стиле iOS): оверлей спрашивает, заберёт ли колесо это касание (угол колеса и кнопка паузы)
+          wr('HelloWorldScene.h', t)
+          print('HelloWorldScene.h: Android touch methods + friend SwitchWheel; invalid getter removed')
+          # --- SwitchWheel: добавляем только Android-проверку касаний, сохраняя остальную механику.
           h = rd('SwitchWheel.h')
+          c = rd('SwitchWheel.cpp')
           if 'mfmWantsTouch' not in h:
               assert 'bool isOpen() const { return mOpen; }' in h, 'SwitchWheel.h: isOpen не найден'
-              h = h.replace('bool isOpen() const { return mOpen; }', 'bool isOpen() const { return mOpen; }\n    bool mfmWantsTouch(const cocos2d::CCPoint& p);   // Android: это касание заберёт колесо (угол экрана / пауза)', 1)
-              wr('SwitchWheel.h', h)
-              c = rd('SwitchWheel.cpp')
+              h = h.replace('bool isOpen() const { return mOpen; }', 'bool isOpen() const { return mOpen; }\n    bool mfmWantsTouch(const cocos2d::CCPoint& p);   // Android: проверка зоны колеса/паузы', 1)
+          if 'SwitchWheel::mfmWantsTouch(' not in c:
               nlc = '\r\n' if '\r\n' in c else '\n'
               c += ('''
 
@@ -496,20 +492,15 @@ jobs:
               for (int c = 0; c < 3; ++c)
                   if (mGame->isCharacterUnlockedForCurrentLevel(c)) ++unlocked;
               if (unlocked < 2) return false;
-              return p.x >= 890.0f && p.y >= 360.0f;   // та же зона захвата, что в SwitchWheel::ccTouchBegan
+              return p.x >= 890.0f && p.y >= 360.0f;
           }
           ''').replace('\n', nlc)
-              wr('SwitchWheel.cpp', c); print('SwitchWheel: mfmWantsTouch добавлен')
-          # Убираем const и в уже существующих исходниках из Classes.zip / релиза data.
-          # CCNode::isVisible() в используемой версии Cocos2d-x не является const.
-          h = rd('SwitchWheel.h')
-          c = rd('SwitchWheel.cpp')
-          h2 = h.replace('mfmWantsTouch(const cocos2d::CCPoint& p) const',
-                         'mfmWantsTouch(const cocos2d::CCPoint& p)')
-          c2 = c.replace('SwitchWheel::mfmWantsTouch(const cocos2d::CCPoint& p) const',
-                         'SwitchWheel::mfmWantsTouch(const cocos2d::CCPoint& p)')
-          if h2 != h: wr('SwitchWheel.h', h2); print('SwitchWheel.h: const удалён')
-          if c2 != c: wr('SwitchWheel.cpp', c2); print('SwitchWheel.cpp: const удалён')
+          # CCNode::isVisible() не const в Cocos2d-x 2.2.6.
+          h = h.replace('mfmWantsTouch(const cocos2d::CCPoint& p) const', 'mfmWantsTouch(const cocos2d::CCPoint& p)')
+          c = c.replace('SwitchWheel::mfmWantsTouch(const cocos2d::CCPoint& p) const', 'SwitchWheel::mfmWantsTouch(const cocos2d::CCPoint& p)')
+          wr('SwitchWheel.h', h)
+          wr('SwitchWheel.cpp', c)
+          print('SwitchWheel: Android touch hook added; original wheel/combo implementation preserved')
           # --- предзагрузка ВСЕХ звуков (список берём из MFM_DATA.zip)
           names = []
           z = zipfile.ZipFile(os.environ['GITHUB_WORKSPACE'] + '/dl/MFM_DATA.zip')
