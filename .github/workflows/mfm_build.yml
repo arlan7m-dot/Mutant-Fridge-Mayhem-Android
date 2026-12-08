@@ -59,17 +59,26 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           mkdir -p kit src && unzip -q dl/mfm-android-port-kit.zip -d kit && unzip -q dl/Classes.zip -d src
           # файлы .cpp/.h из релиза data перекрывают такие же в Classes.zip, но только если они НОВЕЕ Classes.zip (старые отдельные файлы игнорируются)
+                    # Файлы разработчика: отсутствующие добавляем независимо от даты.
           gh release view data --repo "$GITHUB_REPOSITORY" --json assets > assets.json 2>/dev/null || echo '{"assets":[]}' > assets.json
           for f in dl/*.cpp dl/*.h; do
-            if [ -f "$f" ]; then
-              if python3 - "$f" <<'PYAGE'
+            [ -f "$f" ] || continue
+            n="$(basename "$f")"
+            if [ ! -s "src/Classes/$n" ]; then
+              cp "$f" src/Classes/
+              echo "добавлен отсутствующий файл: $n"
+            elif python3 - "$f" <<'PYAGE'
           import json, os, sys
           n = os.path.basename(sys.argv[1])
           a = {x['name']: x.get('updatedAt', '') for x in json.load(open('assets.json')).get('assets', [])}
           z, f = a.get('Classes.zip', ''), a.get(n, '')
           sys.exit(1 if (z and f and f < z) else 0)
           PYAGE
-              then cp "$f" src/Classes/ && echo "обновлён файл разработчика: $(basename "$f")"; else echo "пропущен $(basename "$f"): он старше Classes.zip в релизе"; fi
+            then
+              cp "$f" src/Classes/
+              echo "обновлён файл разработчика: $n"
+            else
+              echo "сохранён файл из Classes.zip: $n"
             fi
           done
           P="$COCOS/projects/MFM"
