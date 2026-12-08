@@ -25,6 +25,15 @@ jobs:
       - name: Скачать файлы из релиза "data" (Classes.zip, MFM_DATA.zip, mfm-android-port-kit.zip)
         run: gh release download data --repo "$GITHUB_REPOSITORY" --dir dl && ls -la dl
 
+      - name: Подготовить патч iOS Spawn System для Android
+        run: |
+          set -euo pipefail
+          test -s dl/mfm-ios-spawn-android-port.zip || { echo "::error::Добавь mfm-ios-spawn-android-port.zip в релиз data"; exit 1; }
+          unzip -q dl/mfm-ios-spawn-android-port.zip -d spawn-port
+          test -s spawn-port/scripts/apply_spawn_port.py
+          test -s spawn-port/Classes/HelloWorldSpawnSystem.cpp
+          echo "Патч iOS Spawn System найден"
+
       - name: Cocos2d-x 2.2.6 (полный дистрибутив с готовыми библиотеками)
         run: |
           # 1) zip, который ты сам положил в релиз data; 2) официальные/архивные ссылки
@@ -67,6 +76,13 @@ jobs:
               echo "файл разработчика подключён: $(basename "$f")"
             fi
           done
+          # Точечный перенос iOS spawn pilot: скрипт добавляет только нужные поля/методы,
+          # не подменяет SwitchWheel.cpp/.h и не откатывает остальные изменения исходников.
+          python3 spawn-port/scripts/apply_spawn_port.py src/Classes
+          cp spawn-port/Classes/HelloWorldSpawnSystem.cpp src/Classes/HelloWorldSpawnSystem.cpp
+          grep -q "updateIosPilot" src/Classes/HelloWorldSpawnSystem.cpp
+          grep -q "iosPilotSourceIndex" src/Classes/HelloWorldScene.h
+          echo "iOS spawn runtime и связанные объявления подключены"
           P="$COCOS/projects/MFM"
           python3 kit/port_classes.py src/Classes "$P/Classes"
           # port_classes.py может не перенести отдельные файлы колеса. Восстанавливаем их
@@ -1020,6 +1036,15 @@ jobs:
           for need in GameLevelSetup.plist ios-pilot-mapping.plist; do
             if [ -z "$(find "$A/src/main/assets/MFM_DATA" -name "$need" | head -1)" ]; then echo "::warning::В релизе data нет $need: новая система спавна от разработчика не заработает (останется прежняя логика)."; fi
           done
+          # Все три конфигурации держим именно в MFM_DATA/layouts.
+          L="$A/src/main/assets/MFM_DATA/layouts"
+          mkdir -p "$L"
+          for need in GameLevelSetup.plist ios-pilot-mapping.plist spawn-system-layout.plist; do
+            src=$(find "$A/src/main/assets/MFM_DATA" -type f -name "$need" ! -path "$L/$need" | head -1)
+            if [ -n "$src" ]; then cp "$src" "$L/$need"; fi
+            if [ ! -s "$L/$need" ]; then echo "::error::Не найден $need в MFM_DATA; iOS spawn system не может быть активирована."; exit 1; fi
+          done
+          python3 spawn-port/scripts/verify_spawn_plists.py "$L"
           # фон спальни (stage1b) короче сцены: дорисовываем пустые края, чтобы нигде не было чёрной полосы
           pip install -q pillow || true
           STAGES="$A/src/main/assets/MFM_DATA/images/stages" python3 - <<'PYFILL' || echo "фон не дорисован (не критично)"
