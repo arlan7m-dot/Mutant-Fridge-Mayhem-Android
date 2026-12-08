@@ -28,14 +28,64 @@ jobs:
       - name: Проверить комплект iOS Spawn System
         run: |
           set -euo pipefail
-          test -s dl/mfm-ios-spawn-android-port.zip || { echo "::error::Добавь mfm-ios-spawn-android-port.zip в release data"; exit 1; }
+          ARCHIVE="dl/mfm-ios-spawn-android-port.zip"
+          if [ ! -s "$ARCHIVE" ]; then
+            echo "::error::Не найден архив $ARCHIVE. Добавь mfm-ios-spawn-android-port.zip в release data."
+            echo "Файлы в dl/:"
+            ls -lah dl || true
+            exit 1
+          fi
+
+          rm -rf spawn-port
           mkdir -p spawn-port
-          unzip -q dl/mfm-ios-spawn-android-port.zip -d spawn-port
-          test -s spawn-port/apply_ios_spawn.py
-          test -s spawn-port/sources.zip
-          test -s spawn-port/layouts/spawn-system-layout.plist
+          if ! unzip -q "$ARCHIVE" -d spawn-port; then
+            echo "::error::Архив mfm-ios-spawn-android-port.zip повреждён или не является ZIP."
+            unzip -t "$ARCHIVE" || true
+            exit 1
+          fi
+
+          # Архив может содержать дополнительную корневую папку.
+          # Находим нужные файлы рекурсивно и приводим структуру к ожидаемой сборкой.
+          APPLY_SCRIPT="$(find spawn-port -type f -name 'apply_ios_spawn.py' -print -quit)"
+          SOURCES_ARCHIVE="$(find spawn-port -type f -name 'sources.zip' -print -quit)"
+          LAYOUT_FILE="$(find spawn-port -type f -name 'spawn-system-layout.plist' -print -quit)"
+
+          missing=0
+          if [ -z "$APPLY_SCRIPT" ]; then
+            echo "::error::В mfm-ios-spawn-android-port.zip отсутствует apply_ios_spawn.py"
+            missing=1
+          fi
+          if [ -z "$SOURCES_ARCHIVE" ]; then
+            echo "::error::В mfm-ios-spawn-android-port.zip отсутствует sources.zip"
+            missing=1
+          fi
+          if [ -z "$LAYOUT_FILE" ]; then
+            echo "::error::В mfm-ios-spawn-android-port.zip отсутствует spawn-system-layout.plist"
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            echo "Содержимое архива для диагностики:"
+            find spawn-port -maxdepth 5 -type f -printf '%p (%s bytes)\n' | sort || true
+            exit 1
+          fi
+
+          mkdir -p spawn-port/layouts
+          if [ "$APPLY_SCRIPT" != "spawn-port/apply_ios_spawn.py" ]; then
+            cp "$APPLY_SCRIPT" spawn-port/apply_ios_spawn.py
+          fi
+          if [ "$SOURCES_ARCHIVE" != "spawn-port/sources.zip" ]; then
+            cp "$SOURCES_ARCHIVE" spawn-port/sources.zip
+          fi
+          if [ "$LAYOUT_FILE" != "spawn-port/layouts/spawn-system-layout.plist" ]; then
+            cp "$LAYOUT_FILE" spawn-port/layouts/spawn-system-layout.plist
+          fi
+
           python3 -m py_compile spawn-port/apply_ios_spawn.py
+          unzip -tq spawn-port/sources.zip >/dev/null
           echo "iOS Spawn System package OK"
+          echo "apply_ios_spawn.py: $APPLY_SCRIPT"
+          echo "sources.zip: $SOURCES_ARCHIVE"
+          echo "spawn-system-layout.plist: $LAYOUT_FILE"
 
       - name: Cocos2d-x 2.2.6 (полный дистрибутив с готовыми библиотеками)
         run: |
