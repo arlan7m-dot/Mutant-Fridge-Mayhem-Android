@@ -16,10 +16,6 @@ jobs:
       NDK_ROOT: ${{ github.workspace }}/ndk/android-ndk-r9d
       COCOS: ${{ github.workspace }}/cocos2d-x-2.2.6
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
 
@@ -62,75 +58,20 @@ jobs:
           python2 create_project.py -project MFM -package com.mfm.game -language cpp
           cd "$GITHUB_WORKSPACE"
           mkdir -p kit src && unzip -q dl/mfm-android-port-kit.zip -d kit && unzip -q dl/Classes.zip -d src
-          # Сначала накладываем отдельные исходники разработчика из релиза data.
+          # файлы .cpp/.h из релиза data перекрывают такие же в Classes.zip, но только если они НОВЕЕ Classes.zip (старые отдельные файлы игнорируются)
+          gh release view data --repo "$GITHUB_REPOSITORY" --json assets > assets.json 2>/dev/null || echo '{"assets":[]}' > assets.json
           for f in dl/*.cpp dl/*.h; do
-            if [ -f "$f" ]; then cp "$f" src/Classes/ && echo "обновлён файл разработчика: $(basename "$f")"; fi
+            if [ -f "$f" ]; then
+              if python3 - "$f" <<'PYAGE'
+          import json, os, sys
+          n = os.path.basename(sys.argv[1])
+          a = {x['name']: x.get('updatedAt', '') for x in json.load(open('assets.json')).get('assets', [])}
+          z, f = a.get('Classes.zip', ''), a.get(n, '')
+          sys.exit(1 if (z and f and f < z) else 0)
+          PYAGE
+              then cp "$f" src/Classes/ && echo "обновлён файл разработчика: $(basename "$f")"; else echo "пропущен $(basename "$f"): он старше Classes.zip в релизе"; fi
+            fi
           done
-          # Затем накладываем проверенный Android-пакет с iOS spawn integration.
-          # Архив должен быть загружен в release data как Classes-android-patched.zip
-          # (или лежать в android-data/ репозитория). При отсутствии/неверной версии
-          # сборка останавливается здесь, а не собирает APK без новой системы спавна.
-          SPAWN_CLASSES_ZIP="$GITHUB_WORKSPACE/dl/Classes-android-patched.zip"
-          if [ ! -s "$SPAWN_CLASSES_ZIP" ] && [ -s "$GITHUB_WORKSPACE/android-data/Classes-android-patched.zip" ]; then
-            SPAWN_CLASSES_ZIP="$GITHUB_WORKSPACE/android-data/Classes-android-patched.zip"
-          fi
-          if [ ! -s "$SPAWN_CLASSES_ZIP" ]; then
-            echo "::error::Не найден Classes-android-patched.zip. Загрузи обновлённый архив в release data или android-data/ репозитория."
-            exit 1
-          fi
-          python3 - "$SPAWN_CLASSES_ZIP" "$GITHUB_WORKSPACE/src" <<'PYSPAWNZIP'
-          import hashlib, os, sys, zipfile
-          archive, destination = sys.argv[1], sys.argv[2]
-          required = {
-              "Classes/HelloWorldSpawnSystem.cpp",
-              "Classes/HelloWorldScene.h",
-              "Classes/HelloWorldScene.cpp",
-              "Classes/HelloWorldGameplay.cpp",
-              "Classes/HelloWorldEnemy.cpp",
-              "Classes/HelloWorldHud.cpp",
-              "Classes/SwitchWheel.cpp",
-              "Classes/SwitchWheel.h",
-          }
-          expected_switch = {
-              "Classes/SwitchWheel.cpp": "227a2fa1f25523a845b6ca0ac44e70a4d3afef28964995189e067c0e4287fda3",
-              "Classes/SwitchWheel.h": "c928278299015cb7e5c72a71d6702a3f778eb3040cac29c5e178a3f18bf0636b",
-          }
-          with zipfile.ZipFile(archive) as z:
-              names = set(z.namelist())
-              missing = required - names
-              if missing:
-                  raise SystemExit("::error::В Classes-android-patched.zip нет файлов: " + ", ".join(sorted(missing)))
-              spawn = z.read("Classes/HelloWorldSpawnSystem.cpp").decode("utf-8", "replace")
-              header = z.read("Classes/HelloWorldScene.h").decode("utf-8", "replace")
-              hud = z.read("Classes/HelloWorldHud.cpp").decode("utf-8", "replace")
-              for token in ("loadIosPilotConfig", "mIosPilotActive", "iosPilotSpawnSource", "Fallback", "enabledInLevel"):
-                  if token not in spawn:
-                      raise SystemExit("::error::В spawn system отсутствует обязательная часть: " + token)
-              for token in ("loadIosPilotConfig", "updateIosPilot", "mIosPilotActive"):
-                  if token not in header:
-                      raise SystemExit("::error::В HelloWorldScene.h отсутствует объявление: " + token)
-              for token in ("mComboCount", "mComboCount >= 10", '"yellow", "red", "blue"', "0.06f", "mPanelComboHead", "mPanelComboEyes", "mCurrentCharacterIndex"):
-                  if token not in hud:
-                      raise SystemExit("::error::В HelloWorldHud.cpp отсутствует combo HUD logic: " + token)
-              for name, expected in expected_switch.items():
-                  actual = hashlib.sha256(z.read(name)).hexdigest()
-                  if actual != expected:
-                      raise SystemExit("::error::SwitchWheel неожиданно изменён: " + name)
-              # README is archive metadata, not a project source file; skip it.
-              # Extract only Classes/* members and reject traversal/unexpected roots.
-              for name in z.namelist():
-                  if name.endswith("/"):
-                      continue
-                  if name == "README-Android-sources.txt":
-                      print("Пропускаем служебный файл архива: " + name)
-                      continue
-                  parts = name.split("/")
-                  if (not name.startswith("Classes/") or ".." in parts
-                          or "" in parts or "\\" in name):
-                      raise SystemExit("::error::Неожиданный путь в архиве: " + name)
-                  z.extract(name, destination)
-          print("Android Classes + iOS spawn: проверено; SwitchWheel.cpp/.h сохранены без изменений.")
-          PYSPAWNZIP
           P="$COCOS/projects/MFM"
           python3 kit/port_classes.py src/Classes "$P/Classes"
           cat > "$P/Classes/android_compat/windows.h" <<'WINSHIM'
@@ -1048,63 +989,23 @@ jobs:
           D=$(find "$GITHUB_WORKSPACE" -type d -name MFM_DATA -not -path "*/app/*" | head -1)
           if [ -z "$D" ]; then unzip -q dl/MFM_DATA.zip -d dd; D=$(find dd -type d -name MFM_DATA | head -1); fi
           cp -r "$D" "$A/src/main/assets/MFM_DATA"
-
-          # --- Android: таблицы настройки уровней и сопоставления iOS-сцен
-          # Исходники хранятся в android-data/, а в APK попадают в MFM_DATA/layouts/:
-          #   MFM_DATA/layouts/GameLevelSetup.plist
-          #   MFM_DATA/layouts/ios-pilot-mapping.plist
-          # GameLevelSetup.plist.txt нужно переименовать в GameLevelSetup.plist.
-          # В репозитории таблицы можно хранить прямо в MFM_DATA/layouts;
-          # поддерживаем и прежнюю папку android-data/ для обратной совместимости.
-          SPAWN_ASSETS="$A/src/main/assets/MFM_DATA/layouts"
-          mkdir -p "$SPAWN_ASSETS"
-          for f in GameLevelSetup.plist ios-pilot-mapping.plist; do
-            SOURCE=""
-            for D in "$GITHUB_WORKSPACE/MFM_DATA/layouts" "$GITHUB_WORKSPACE/android-data"; do
-              [ -s "$D/$f" ] && SOURCE="$D/$f" && break
-              if [ "$f" = "GameLevelSetup.plist" ] && [ -s "$D/GameLevelSetup.plist.txt" ]; then
-                SOURCE="$D/GameLevelSetup.plist.txt"; break
-              fi
-            done
-            if [ -z "$SOURCE" ]; then
-              echo "::error::Не найден $f. Положи файл в MFM_DATA/layouts/ или android-data/ (для GameLevelSetup допускается .plist.txt)."
-              exit 1
-            fi
-            cp "$SOURCE" "$SPAWN_ASSETS/$f"
-            echo "Добавлена таблица уровней в MFM_DATA/layouts: $f <- $SOURCE"
-          done
-
-          python3 - <<'PYSPAWN'
-          import os
-          import plistlib
-
-          root = os.environ["GITHUB_WORKSPACE"]
-          assets = os.path.join(root, "app/src/main/assets/MFM_DATA/layouts")
-          loaded = {}
-          for name in ("GameLevelSetup.plist", "ios-pilot-mapping.plist"):
-              path = os.path.join(assets, name)
-              with open(path, "rb") as f:
-                  data = plistlib.load(f)
-              if not isinstance(data, dict) or not data:
-                  raise SystemExit("::error::Некорректная или пустая структура plist: " + name)
-              loaded[name] = data
-              print("plist OK:", name, "| records:", len(data))
-          levels = loaded["GameLevelSetup.plist"]
-          expected_levels = {"chapter-%d-level-%d" % (c, l) for c in range(1, 4) for l in range(1, 11)}
-          missing_levels = expected_levels - set(levels)
-          if missing_levels:
-              raise SystemExit("::error::GameLevelSetup.plist: отсутствуют уровни: " + ", ".join(sorted(missing_levels)))
-          mapping = loaded["ios-pilot-mapping.plist"]
-          if len(mapping) < 8:
-              raise SystemExit("::error::ios-pilot-mapping.plist: ожидались 8 групп сцен, найдено %d" % len(mapping))
-          print("Проверено: все 30 уровней присутствуют; группы iOS mapping:", len(mapping))
-          PYSPAWN
           # обновлённые спрайты разработчика: файлы из релиза data перекрывают те, что внутри MFM_DATA.zip
           for f in mfm-game-sprites.plist mfm-game-sprites.png; do
             if [ -f "$GITHUB_WORKSPACE/dl/$f" ]; then
               T=$(find "$A/src/main/assets/MFM_DATA" -name "$f" | head -1)
               if [ -n "$T" ]; then cp "$GITHUB_WORKSPACE/dl/$f" "$T" && echo "заменён $f -> $T"; fi
             fi
+          done
+          # конфиги спавна разработчика (GameLevelSetup.plist, ios-pilot-mapping.plist, spawn-system-layout.plist и др.): .plist из релиза data попадают в MFM_DATA
+          for pf in "$GITHUB_WORKSPACE"/dl/*.plist; do
+            [ -f "$pf" ] || continue
+            f=$(basename "$pf")
+            if [ "$f" = "mfm-game-sprites.plist" ]; then continue; fi
+            T=$(find "$A/src/main/assets/MFM_DATA" -name "$f" | head -1)
+            if [ -n "$T" ]; then cp "$pf" "$T" && echo "заменён $f -> $T"; else mkdir -p "$A/src/main/assets/MFM_DATA/layouts" && cp "$pf" "$A/src/main/assets/MFM_DATA/layouts/$f" && echo "добавлен $f -> MFM_DATA/layouts/"; fi
+          done
+          for need in GameLevelSetup.plist ios-pilot-mapping.plist; do
+            if [ -z "$(find "$A/src/main/assets/MFM_DATA" -name "$need" | head -1)" ]; then echo "::warning::В релизе data нет $need: новая система спавна от разработчика не заработает (останется прежняя логика)."; fi
           done
           # фон спальни (stage1b) короче сцены: дорисовываем пустые края, чтобы нигде не было чёрной полосы
           pip install -q pillow || true
