@@ -103,7 +103,7 @@ jobs:
               spawn = z.read("Classes/HelloWorldSpawnSystem.cpp").decode("utf-8", "replace")
               header = z.read("Classes/HelloWorldScene.h").decode("utf-8", "replace")
               hud = z.read("Classes/HelloWorldHud.cpp").decode("utf-8", "replace")
-              for token in ("loadIosPilotConfig", "mIosPilotActive", "iosPilotSpawnSource", "FALLBACK"):
+              for token in ("loadIosPilotConfig", "mIosPilotActive", "iosPilotSpawnSource", "Fallback", "enabledInLevel"):
                   if token not in spawn:
                       raise SystemExit("::error::В spawn system отсутствует обязательная часть: " + token)
               for token in ("loadIosPilotConfig", "updateIosPilot", "mIosPilotActive"):
