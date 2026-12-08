@@ -116,11 +116,17 @@ jobs:
                   actual = hashlib.sha256(z.read(name)).hexdigest()
                   if actual != expected:
                       raise SystemExit("::error::SwitchWheel неожиданно изменён: " + name)
-              # Extract only Classes/* members; reject path traversal and unexpected roots.
+              # README is archive metadata, not a project source file; skip it.
+              # Extract only Classes/* members and reject traversal/unexpected roots.
               for name in z.namelist():
                   if name.endswith("/"):
                       continue
-                  if not name.startswith("Classes/") or ".." in name.split("/"):
+                  if name == "README-Android-sources.txt":
+                      print("Пропускаем служебный файл архива: " + name)
+                      continue
+                  parts = name.split("/")
+                  if (not name.startswith("Classes/") or ".." in parts
+                          or "" in parts or "\\" in name):
                       raise SystemExit("::error::Неожиданный путь в архиве: " + name)
                   z.extract(name, destination)
           print("Android Classes + iOS spawn: проверено; SwitchWheel.cpp/.h сохранены без изменений.")
