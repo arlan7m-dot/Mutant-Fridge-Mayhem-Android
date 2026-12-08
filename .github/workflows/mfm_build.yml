@@ -25,14 +25,17 @@ jobs:
       - name: Скачать файлы из релиза "data" (Classes.zip, MFM_DATA.zip, mfm-android-port-kit.zip)
         run: gh release download data --repo "$GITHUB_REPOSITORY" --dir dl && ls -la dl
 
-      - name: Подготовить патч iOS Spawn System для Android
+      - name: Проверить комплект iOS Spawn System
         run: |
           set -euo pipefail
-          test -s dl/mfm-ios-spawn-android-port.zip || { echo "::error::Добавь mfm-ios-spawn-android-port.zip в релиз data"; exit 1; }
+          test -s dl/mfm-ios-spawn-android-port.zip || { echo "::error::Добавь mfm-ios-spawn-android-port.zip в release data"; exit 1; }
+          mkdir -p spawn-port
           unzip -q dl/mfm-ios-spawn-android-port.zip -d spawn-port
-          test -s spawn-port/scripts/apply_spawn_port.py
-          test -s spawn-port/Classes/HelloWorldSpawnSystem.cpp
-          echo "Патч iOS Spawn System найден"
+          test -s spawn-port/apply_ios_spawn.py
+          test -s spawn-port/sources.zip
+          test -s spawn-port/layouts/spawn-system-layout.plist
+          python3 -m py_compile spawn-port/apply_ios_spawn.py
+          echo "iOS Spawn System package OK"
 
       - name: Cocos2d-x 2.2.6 (полный дистрибутив с готовыми библиотеками)
         run: |
@@ -72,19 +75,27 @@ jobs:
           mkdir -p src/Classes
           for f in dl/*.cpp dl/*.h; do
             if [ -f "$f" ]; then
+              bn=$(basename "$f")
+              if { [ "$bn" = "SwitchWheel.cpp" ] || [ "$bn" = "SwitchWheel.h" ]; } && [ -s "src/Classes/$bn" ]; then
+                echo "SwitchWheel сохранён без замены: $bn"
+                continue
+              fi
               cp "$f" src/Classes/
-              echo "файл разработчика подключён: $(basename "$f")"
+              echo "файл разработчика подключён: $bn"
             fi
           done
-          # Точечный перенос iOS spawn pilot: скрипт добавляет только нужные поля/методы,
-          # не подменяет SwitchWheel.cpp/.h и не откатывает остальные изменения исходников.
-          python3 spawn-port/scripts/apply_spawn_port.py src/Classes
-          cp spawn-port/Classes/HelloWorldSpawnSystem.cpp src/Classes/HelloWorldSpawnSystem.cpp
-          grep -q "updateIosPilot" src/Classes/HelloWorldSpawnSystem.cpp
-          grep -q "iosPilotSourceIndex" src/Classes/HelloWorldScene.h
-          echo "iOS spawn runtime и связанные объявления подключены"
+          # Порт iOS spawn-системы: 29 обычных уровней используют GameLevelSetup + mapping;
+          # C1-L9 остаётся отдельным Fridge/boss-уровнем. SwitchWheel не перезаписываем, если он уже есть.
+          python3 spawn-port/apply_ios_spawn.py
+
           P="$COCOS/projects/MFM"
           python3 kit/port_classes.py src/Classes "$P/Classes"
+          # Ensure the iOS spawn files reached the Cocos project (port_classes copies all .cpp/.h).
+          for f in HelloWorldEnemy.cpp HelloWorldGameplay.cpp HelloWorldHud.cpp HelloWorldPlayer.cpp HelloWorldScene.cpp HelloWorldScene.h HelloWorldSpawnSystem.cpp; do
+            if [ ! -s "$P/Classes/$f" ]; then
+              cp "src/Classes/$f" "$P/Classes/$f"
+            fi
+          done
           # port_classes.py может не перенести отдельные файлы колеса. Восстанавливаем их
           # из подготовленного набора исходников, не заменяя существующие файлы проекта.
           for f in SwitchWheel.cpp SwitchWheel.h; do
@@ -1033,18 +1044,223 @@ jobs:
             T=$(find "$A/src/main/assets/MFM_DATA" -name "$f" | head -1)
             if [ -n "$T" ]; then cp "$pf" "$T" && echo "заменён $f -> $T"; else mkdir -p "$A/src/main/assets/MFM_DATA/layouts" && cp "$pf" "$A/src/main/assets/MFM_DATA/layouts/$f" && echo "добавлен $f -> MFM_DATA/layouts/"; fi
           done
-          for need in GameLevelSetup.plist ios-pilot-mapping.plist; do
-            if [ -z "$(find "$A/src/main/assets/MFM_DATA" -name "$need" | head -1)" ]; then echo "::warning::В релизе data нет $need: новая система спавна от разработчика не заработает (останется прежняя логика)."; fi
+          # --- iOS spawn system: the two iOS tables MUST be in MFM_DATA/layouts.
+          # Source priority: android-data/ in the repository, then release assets dl/, then existing MFM_DATA/layouts.
+          SPAWN_DATA="$GITHUB_WORKSPACE/android-data"
+          SPAWN_ASSETS="$A/src/main/assets/MFM_DATA/layouts"
+          mkdir -p "$SPAWN_ASSETS"
+          # Берём проверенный layout из комплекта порта, исправленный для Cocos2d.
+          cp "$GITHUB_WORKSPACE/spawn-port/layouts/spawn-system-layout.plist" "$SPAWN_ASSETS/spawn-system-layout.plist"
+          for f in GameLevelSetup.plist ios-pilot-mapping.plist; do
+            src=""
+            if [ -s "$SPAWN_DATA/$f" ]; then src="$SPAWN_DATA/$f"; fi
+            if [ -z "$src" ] && [ -s "$GITHUB_WORKSPACE/dl/$f" ]; then src="$GITHUB_WORKSPACE/dl/$f"; fi
+            if [ -z "$src" ] && [ "$f" = "GameLevelSetup.plist" ] && [ -s "$SPAWN_DATA/GameLevelSetup.plist.txt" ]; then src="$SPAWN_DATA/GameLevelSetup.plist.txt"; fi
+            if [ -z "$src" ] && [ "$f" = "GameLevelSetup.plist" ] && [ -s "$GITHUB_WORKSPACE/dl/GameLevelSetup.plist.txt" ]; then src="$GITHUB_WORKSPACE/dl/GameLevelSetup.plist.txt"; fi
+            if [ -z "$src" ] && [ -s "$SPAWN_ASSETS/$f" ]; then src="$SPAWN_ASSETS/$f"; fi
+            if [ -z "$src" ] && [ "$f" = "GameLevelSetup.plist" ] && [ -s "$SPAWN_ASSETS/GameLevelSetup.plist.txt" ]; then src="$SPAWN_ASSETS/GameLevelSetup.plist.txt"; fi
+            if [ -z "$src" ]; then
+              echo "::error::Не найден $f. Добавь его в android-data/ или в release data."; exit 1
+            fi
+            if [ "$src" != "$SPAWN_ASSETS/$f" ]; then cp "$src" "$SPAWN_ASSETS/$f"; fi
+            echo "Spawn config ready: MFM_DATA/layouts/$f (from $src)"
           done
-          # Все три конфигурации держим именно в MFM_DATA/layouts.
-          L="$A/src/main/assets/MFM_DATA/layouts"
-          mkdir -p "$L"
-          for need in GameLevelSetup.plist ios-pilot-mapping.plist spawn-system-layout.plist; do
-            src=$(find "$A/src/main/assets/MFM_DATA" -type f -name "$need" ! -path "$L/$need" | head -1)
-            if [ -n "$src" ]; then cp "$src" "$L/$need"; fi
-            if [ ! -s "$L/$need" ]; then echo "::error::Не найден $need в MFM_DATA; iOS spawn system не может быть активирована."; exit 1; fi
-          done
-          python3 spawn-port/scripts/verify_spawn_plists.py "$L"
+          if [ ! -s "$SPAWN_ASSETS/spawn-system-layout.plist" ]; then
+            if [ -s "$GITHUB_WORKSPACE/dl/spawn-system-layout.plist" ]; then
+              cp "$GITHUB_WORKSPACE/dl/spawn-system-layout.plist" "$SPAWN_ASSETS/spawn-system-layout.plist"
+            else
+              echo "::error::Не найден MFM_DATA/layouts/spawn-system-layout.plist внутри MFM_DATA.zip или release data."; exit 1
+            fi
+          fi
+
+          python3 - <<'PYSPAWN'
+          import os
+          import re
+          import plistlib
+          from collections import Counter
+
+          root = os.environ["GITHUB_WORKSPACE"]
+          assets = os.path.join(root, "app/src/main/assets/MFM_DATA/layouts")
+
+          def read_plist(name):
+              path = os.path.join(assets, name)
+              with open(path, "rb") as f:
+                  data = plistlib.load(f)
+              if not isinstance(data, dict) or not data:
+                  raise SystemExit("::error::Некорректная или пустая структура plist: " + name)
+              print("plist OK:", name, "| keys:", len(data))
+              return data
+
+          setup = read_plist("GameLevelSetup.plist")
+          mapping = read_plist("ios-pilot-mapping.plist")
+          if len(setup) != 30:
+              raise SystemExit("::error::GameLevelSetup.plist должен содержать 30 уровней, найдено %d" % len(setup))
+          expected_scenes = {
+              "chapter1-main", "chapter1-room", "chapter1-damage",
+              "chapter2-main", "chapter2-late",
+              "chapter3-main", "chapter3-damage", "chapter3-bonus",
+          }
+          if set(mapping) != expected_scenes:
+              raise SystemExit("::error::Набор iOS mapping-сцен отличается от 8 ожидаемых: " + repr(sorted(mapping)))
+
+          layout_path = os.path.join(assets, "spawn-system-layout.plist")
+          with open(layout_path, "rb") as f:
+              raw = f.read()
+          # Исправляем некорректный self-closing DOCTYPE не только для проверки,
+          # но и в самом asset APK: иначе Cocos2d SAX parser может не прочитать layout.
+          # DTD не нужен парсеру plist; удаляем всю строку, даже если она закрыта как />.
+          fixed = re.sub(rb'(?m)^[ \t]*<!DOCTYPE[^\r\n]*(?:\r?\n)?', b'', raw, count=1)
+          if fixed != raw:
+              with open(layout_path, "wb") as f:
+                  f.write(fixed)
+              print("[LAYOUT_FIX] spawn-system-layout.plist: строка DOCTYPE удалена")
+          layout_root = plistlib.loads(fixed)
+          scenes = layout_root.get("scenes", {})
+          if not isinstance(scenes, dict) or set(scenes) != expected_scenes:
+              raise SystemExit("::error::spawn-system-layout.plist: отсутствуют нужные 8 сцен")
+
+          def exact_waves(scene_key, enemy_type, count):
+              result = []
+              for wave in scenes[scene_key].get("waves", []):
+                  comp = Counter(
+                      point.get("enemyType", "")
+                      for point in wave.get("points", [])
+                      if point.get("enemyType", "")
+                  )
+                  if len(comp) == 1 and sum(comp.values()) == count and comp.get(enemy_type, 0) == count:
+                      result.append(wave.get("id", ""))
+              return [wid for wid in result if wid]
+
+          # Repair only two uniquely resolvable mapping defects, never guess coordinates or formations.
+          c2_spec = mapping.get("chapter2-main", {}).get("spawn_broccoli_c2_four_1")
+          if c2_spec and any(wid not in {w.get("id") for w in scenes["chapter2-main"].get("waves", [])}
+                             for wid in c2_spec.get("waves", [])):
+              matches = exact_waves("chapter2-main", "Broccoli", int(c2_spec.get("count", "0")))
+              if len(matches) == 1 and c2_spec.get("type") == "Broccoli":
+                  old_ids = list(c2_spec.get("waves", []))
+                  c2_spec["waves"] = matches
+                  print("[MAPPING_REPAIR] chapter2-main spawn_broccoli_c2_four_1:", old_ids, "->", matches)
+
+          c3_map = mapping.setdefault("chapter3-main", {})
+          c3_level = setup.get("chapter-3-level-1", {})
+          tomato_names = ["spawn_tomato_c3_four_1", "spawn_tomato_c3_four_2", "spawn_tomato_c3_four_3"]
+          points = c3_level.get("SpawnPoints", {})
+          same_ccbi = all(
+              points.get(name, {}).get("CCBFile") == "GameTomatoSpawns_four.ccbi"
+              and points.get(name, {}).get("EnemiesSpawned") == "2"
+              for name in tomato_names
+          )
+          if "spawn_tomato_c3_four_1" not in c3_map and same_ccbi:
+              known = set()
+              for name in ("spawn_tomato_c3_four_2", "spawn_tomato_c3_four_3"):
+                  known.update(c3_map.get(name, {}).get("waves", []))
+              remaining = [wid for wid in exact_waves("chapter3-main", "Tomato", 4) if wid not in known]
+              if len(remaining) == 1:
+                  c3_map["spawn_tomato_c3_four_1"] = {"count": "4", "type": "Tomato", "waves": remaining}
+                  print("[MAPPING_REPAIR] chapter3-main spawn_tomato_c3_four_1 ->", remaining)
+
+          # Save the repaired mapping to the exact path loaded by the Android build.
+          mapping_path = os.path.join(assets, "ios-pilot-mapping.plist")
+          with open(mapping_path, "wb") as f:
+              plistlib.dump(mapping, f, fmt=plistlib.FMT_XML, sort_keys=False)
+
+          def scene_for(chapter, level):
+              if chapter == 1:
+                  return "chapter1-main" if level <= 5 else ("chapter1-room" if level <= 7 else "chapter1-damage")
+              if chapter == 2:
+                  return "chapter2-main" if level <= 8 else "chapter2-late"
+              if 5 <= level <= 7:
+                  return "chapter3-bonus"
+              if level in (8, 9):
+                  return "chapter3-damage"
+              return "chapter3-main"
+
+          active, special, fallback = [], [], []
+          for chapter in range(1, 4):
+              for level in range(1, 11):
+                  level_key = "chapter-%d-level-%d" % (chapter, level)
+                  level_data = setup.get(level_key)
+                  if not isinstance(level_data, dict):
+                      raise SystemExit("::error::GameLevelSetup: отсутствует " + level_key)
+                  scene_key = scene_for(chapter, level)
+                  scene = scenes.get(scene_key)
+                  if not isinstance(scene, dict):
+                      raise SystemExit("::error::spawn-system-layout: отсутствует сцена " + scene_key)
+                  wave_comp = {}
+                  for wave in scene.get("waves", []):
+                      wave_id = wave.get("id", "")
+                      comp = Counter(
+                          point.get("enemyType", "")
+                          for point in wave.get("points", [])
+                          if point.get("enemyType", "")
+                      )
+                      if wave_id:
+                          wave_comp[wave_id] = comp
+
+                  valid_sources, invalid_sources = [], []
+                  letters = 0
+                  for source_name, entry in level_data.get("EnemyType", {}).items():
+                      enemy_type = entry.get("SpawnType", "")
+                      if not enemy_type:
+                          continue
+                      if enemy_type == "Letter":
+                          letters += 1
+                          continue
+                      if enemy_type == "Fridge":
+                          continue  # boss uses its dedicated existing system
+                      spawn_point = entry.get("SpawnPoint", "")
+                      normalized = {"BreadMan": "Breadman", "IceTray": "Icetray"}.get(enemy_type, enemy_type)
+                      if spawn_point.startswith("spawn_"):
+                          spec = mapping.get(scene_key, {}).get(spawn_point)
+                          if not spec:
+                              invalid_sources.append(source_name + ": missing mapping " + spawn_point)
+                              continue
+                          expected_type = spec.get("type", "")
+                          expected_count = int(spec.get("count", "0"))
+                          candidates = []
+                          for wave_id in spec.get("waves", []):
+                              comp = wave_comp.get(wave_id, Counter())
+                              if len(comp) == 1 and sum(comp.values()) == expected_count and comp.get(expected_type, 0) == expected_count:
+                                  candidates.append(wave_id)
+                          if candidates:
+                              valid_sources.append(source_name)
+                          else:
+                              invalid_sources.append(source_name + ": no live wave matches " + spawn_point)
+                      else:
+                          candidates = [
+                              wave_id for wave_id, comp in wave_comp.items()
+                              if len(comp) == 1 and sum(comp.values()) == 1 and comp.get(normalized, 0) == 1
+                          ]
+                          if candidates:
+                              valid_sources.append(source_name)
+                          else:
+                              invalid_sources.append(source_name + ": no singleton wave for " + normalized)
+
+                  if invalid_sources:
+                      fallback.append(level_key)
+                      print("[ERROR_MAPPING]", level_key, "scene=", scene_key, "unmapped=", "; ".join(invalid_sources))
+                  elif valid_sources:
+                      active.append(level_key)
+                      print("[IOS_PILOT_READY]", level_key, "scene=", scene_key, "sources=", len(valid_sources), "letters=", letters)
+                  else:
+                      special.append(level_key)
+                      print("[LEGACY_SPECIAL]", level_key, "scene=", scene_key, "boss/Fridge-only; dedicated logic retained")
+
+          if len(active) + len(special) + len(fallback) != 30:
+              raise SystemExit("::error::Аудит не классифицировал все 30 уровней")
+          if len(active) != 29 or special != ["chapter-1-level-9"] or fallback:
+              raise SystemExit("::error::Ожидалось 29 уровней iOS pilot + C1-L9 boss-only; active=%d special=%s fallback=%s" % (len(active), special, fallback))
+
+          source_path = os.path.join(os.environ["COCOS"], "projects/MFM/Classes/HelloWorldSpawnSystem.cpp")
+          with open(source_path, "r", encoding="utf-8", errors="replace") as f:
+              cpp = f.read()
+          for token in ("loadIosPilotConfig", "updateIosPilot", "MAPPING INCOMPLETE", "iOS CONFIG-DRIVEN SPAWN PILOT"):
+              if token not in cpp:
+                  raise SystemExit("::error::HelloWorldSpawnSystem.cpp missing token: " + token)
+          print("iOS spawn coverage: 29/30 levels use the iOS config-driven system.")
+          print("Special case: chapter-1-level-9 is Fridge-only and retains its dedicated boss logic.")
+          print("All 30 level records audited; no ordinary enemy source falls back because of missing mapping.")
+          PYSPAWN
           # фон спальни (stage1b) короче сцены: дорисовываем пустые края, чтобы нигде не было чёрной полосы
           pip install -q pillow || true
           STAGES="$A/src/main/assets/MFM_DATA/images/stages" python3 - <<'PYFILL' || echo "фон не дорисован (не критично)"
