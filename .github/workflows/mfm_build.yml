@@ -83,6 +83,19 @@ jobs:
           done
           P="$COCOS/projects/MFM"
           python3 kit/port_classes.py src/Classes "$P/Classes"
+                    # Проверяем наличие файлов SwitchWheel до дальнейших патчей.
+          for f in SwitchWheel.cpp SwitchWheel.h; do
+            if [ ! -s "$P/Classes/$f" ]; then
+              src="$(find src/Classes -type f -name "$f" -print -quit)"
+              if [ -n "$src" ]; then
+                cp "$src" "$P/Classes/$f"
+                echo "восстановлен отсутствующий файл: $f"
+              else
+                echo "::error::Не найден обязательный файл $f"
+                exit 1
+              fi
+            fi
+          done
           cat > "$P/Classes/android_compat/windows.h" <<'WINSHIM'
           // Android shim: заменяет windows.h, чтобы PC-код компилировался под NDK без правок.
           #ifndef MFM_ANDROID_WINDOWS_SHIM_H
