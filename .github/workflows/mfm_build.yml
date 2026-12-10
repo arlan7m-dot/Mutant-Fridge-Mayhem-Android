@@ -361,27 +361,25 @@ jobs:
               s=s.replace('extern void SplashSetProgress(float progress);\n','').replace('USING_NS_CC;\n','void SplashSetProgress(float) {}\nvoid CloseSplash() {}\nUSING_NS_CC;\n',1)
               open(ad,'w').write(s)
           PY
-          # Adaptive aspect ratio: expand horizontally on wide displays and vertically
-          # on narrower displays. Preserve sprite proportions and avoid letterboxing.
-          # The scene camera already uses getVisibleSize()/getVisibleOrigin().
-          python3 - <<'PYWIDE'
+          # Adaptive Cocos viewport: wide landscape expands horizontally; narrow tablets
+          # expand vertically. Never stretch gameplay sprites.
+          python3 - <<'PYWIDE_RES'
           import os
           p = os.environ['COCOS'] + '/projects/MFM/Classes/android/AppDelegate_android.cpp'
-          s = open(p, encoding='utf-8', errors='replace').read()
+          with open(p, 'r', encoding='utf-8', errors='replace') as f: s = f.read()
           old = 'view->setDesignResolutionSize(1280, 720, kResolutionShowAll);'
           new = ('CCSize frame = view->getFrameSize();\n'
                  '    const float aspect = (frame.height > 0.0f) ? frame.width / frame.height : (1280.0f / 720.0f);\n'
                  '    const ResolutionPolicy policy = (aspect >= (1280.0f / 720.0f)) ? kResolutionFixedHeight : kResolutionFixedWidth;\n'
                  '    view->setDesignResolutionSize(1280, 720, policy);')
           if 'const ResolutionPolicy policy =' not in s:
-              if old not in s:
-                  raise SystemExit('Не найдено место настройки design resolution в AppDelegate_android.cpp')
+              if old not in s: raise SystemExit('AppDelegate design-resolution anchor missing')
               s = s.replace(old, new, 1)
           s = s.replace('// PC-версия работает в 1280x720; на телефоне масштабируем с чёрными полями',
-                        '// Адаптивное разрешение: расширяем виртуальную ширину или высоту без растяжения')
-          open(p, 'w', encoding='utf-8').write(s)
-          print('Widescreen: FixedHeight для wide, FixedWidth для narrow; пропорции сохранены')
-          PYWIDE
+                        '// Адаптивное разрешение: расширяем виртуальную ширину/высоту без растяжения')
+          with open(p, 'w', encoding='utf-8') as f: f.write(s)
+          print('Adaptive design resolution enabled')
+          PYWIDE_RES
           python3 - <<'PY2'
           import os, re
           P = os.environ['COCOS'] + '/projects/MFM/Classes/'
@@ -455,8 +453,8 @@ jobs:
               void update(float dt) {
                   now += dt;
                   for (int i = 0; i < npend;) { if (now >= pend[i].t) { setKey(pend[i].vk, false); pend[i] = pend[--npend]; } else i++; }
-                  CCSize visible = CCDirector::sharedDirector()->getVisibleSize();
-                  mfm_android::cursor()[2] = visible.width; mfm_android::cursor()[3] = visible.height;
+                  CCSize mfmFrame = CCEGLView::sharedOpenGLView()->getFrameSize();
+                  mfm_android::cursor()[2] = mfmFrame.width; mfm_android::cursor()[3] = mfmFrame.height;
                   if (holdId != -1 && !holdFired && now - holdT0 >= 1.0f && !game()) {      // 1 секунда без движения, не в бою: как правая кнопка мыши
                       holdFired = true; mfm_android::longPress()[1] = 1.0f; tapKey(VK_RBUTTON);
                   }
@@ -478,13 +476,7 @@ jobs:
                   // клавиши нужны только остальному коду (туториал и т.п.), движение их больше не использует
                   setKey(VK_LEFT, a[0] < -0.38f); setKey(VK_RIGHT, a[0] > 0.38f); setKey(VK_UP, a[1] > 0.38f); setKey(VK_DOWN, a[1] < -0.38f);
               }
-              void track(CCTouch* t) {
-                  // Cocos2d-x 2.2.6 уже переводит getLocationInView() в логические координаты
-                  // после применения FixedHeight/FixedWidth. Повторно масштабировать нельзя.
-                  CCPoint p = t->getLocationInView();
-                  mfm_android::cursor()[0] = p.x;
-                  mfm_android::cursor()[1] = p.y;
-              }
+              void track(CCTouch* t) { CCPoint p = t->getLocationInView(); mfm_android::cursor()[0] = p.x; mfm_android::cursor()[1] = p.y; }
               // Игровые слои «поглощают» касания, поэтому слушаем ПЕРВЫМИ (приоритет -10000) и ничего не поглощаем.
               virtual void registerWithTouchDispatcher() { CCDirector::sharedDirector()->getTouchDispatcher()->addTargetedDelegate(this, -10000, false); }
               bool ccTouchBegan(CCTouch* t, CCEvent*) {
@@ -498,9 +490,7 @@ jobs:
                   if (!g->mfmShowTouchControls()) return true;
                   int ab = g->mfmAbilityAt(p);                                           // иконки способностей слева сверху: Z / X / C
                   if (ab >= 0) { tapKey(ab == 0 ? 'Z' : ab == 1 ? 'X' : 'C'); return true; }
-                  CCSize visible = CCDirector::sharedDirector()->getVisibleSize();
-                  CCPoint origin = CCDirector::sharedDirector()->getVisibleOrigin();
-                  if (p.x < origin.x + visible.width * 0.5f) { if (joyTouch < 0) { joyTouch = t->getID(); joyBase = p; analogOff(); } } // левая половина: движение
+                  if (p.x < 640) { if (joyTouch < 0) { joyTouch = t->getID(); joyBase = p; analogOff(); } }                  // левая половина: движение
                   else if (atkTouch < 0) { atkTouch = t->getID(); setKey(VK_SPACE, true); }                                  // правая половина: атака
                   return true;
               }
@@ -689,6 +679,110 @@ jobs:
               cs = cs[:mm.end()] + add + cs[mm.end():]
               wr('ChapterSelectScene.cpp', cs); print('ChapterSelectScene.cpp: долгое нажатие на карточку уровня')
           PY3
+          # Widescreen layout patch: keep the original 1280x720 artwork proportions,
+          # center legacy menu layouts in the expanded logical viewport, and keep
+          # Chapter Select mouse hit-tests in the same coordinate space.
+          python3 - <<'PYWIDE_LAYOUT'
+          import os, re
+          P = os.environ['COCOS'] + '/projects/MFM/Classes/'
+          def read(name):
+              with open(P + name, 'r', encoding='utf-8', errors='replace', newline='') as f: return f.read()
+          def write(name, data):
+              with open(P + name, 'w', encoding='utf-8', newline='') as f: f.write(data)
+
+          # Main menu: translate the complete layer, not individual animated sprites.
+          # This keeps all animation key positions and UIButton hit areas in sync.
+          name = 'MainMenuScene.cpp'
+          t = read(name)
+          tag = 'MFM_ANDROID_WIDE_CENTER_MAIN_MENU'
+          if tag not in t:
+              anchor = '    this->scheduleUpdate();\n    return true;\n}'
+              assert anchor in t, 'MainMenuScene::init end anchor missing'
+              code = '''#if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID)
+              // MFM_ANDROID_WIDE_CENTER_MAIN_MENU: center the original 16:9 composition
+              // inside the expanded viewport; all child animations inherit this offset.
+              CCSize mfmVisible = CCDirector::sharedDirector()->getVisibleSize();
+              CCPoint mfmOrigin = CCDirector::sharedDirector()->getVisibleOrigin();
+              this->setPosition(ccp(mfmOrigin.x + (mfmVisible.width - 1280.0f) * 0.5f,
+                                    mfmOrigin.y + (mfmVisible.height - 720.0f) * 0.5f));
+          #endif
+          '''
+              t = t.replace(anchor, code + anchor, 1)
+              write(name, t)
+
+          # Chapter select: center the old layout, let the tiled backdrop cover the viewport,
+          # and keep the desktop-only right-click popup coordinate conversion correct.
+          name = 'ChapterSelectScene.cpp'
+          t = read(name)
+          tag = 'MFM_ANDROID_WIDE_CENTER_CHAPTER_SELECT'
+          if tag not in t:
+              anchor = '    layoutChapters();\n    setupTwinkles();\n    this->scheduleUpdate();\n    return true;\n}'
+              assert anchor in t, 'ChapterSelectScene::init end anchor missing'
+              code = '''#if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID)
+              // MFM_ANDROID_WIDE_CENTER_CHAPTER_SELECT: keep original card spacing and center it.
+              CCSize mfmVisible = CCDirector::sharedDirector()->getVisibleSize();
+              CCPoint mfmOrigin = CCDirector::sharedDirector()->getVisibleOrigin();
+              const float mfmOffsetX = (mfmVisible.width - 1280.0f) * 0.5f;
+              const float mfmOffsetY = (mfmVisible.height - 720.0f) * 0.5f;
+              if (mBg)
+              {
+                  CCSize bgSize = mBg->getContentSize();
+                  if (bgSize.width > 0.0f && bgSize.height > 0.0f)
+                  {
+                      mBg->setScaleX(MAX(mBg->getScaleX(), (mfmVisible.width + 32.0f) / bgSize.width));
+                      mBg->setScaleY(MAX(mBg->getScaleY(), (mfmVisible.height + 32.0f) / bgSize.height));
+                  }
+              }
+              this->setPosition(ccp(mfmOrigin.x + mfmOffsetX, mfmOrigin.y + mfmOffsetY));
+          #endif
+          '''
+              t = t.replace(anchor, code + anchor, 1)
+
+          old = '''    outPos.x = (float)pt.x * 1280.0f / (float)w;
+              outPos.y = (float)(h - pt.y) * 720.0f / (float)h;
+              return true;'''
+          new = '''    CCSize visible = CCDirector::sharedDirector()->getVisibleSize();
+              CCPoint origin = CCDirector::sharedDirector()->getVisibleOrigin();
+              const float offsetX = (visible.width - 1280.0f) * 0.5f;
+              const float offsetY = (visible.height - 720.0f) * 0.5f;
+              outPos.x = origin.x + (float)pt.x * visible.width / (float)w - offsetX;
+              outPos.y = origin.y + (float)(h - pt.y) * visible.height / (float)h - offsetY;
+              return true;'''
+          if old in t:
+              t = t.replace(old, new, 1)
+          elif 'const float offsetX = (visible.width - 1280.0f) * 0.5f;' not in t:
+              raise SystemExit('ChapterSelectScene::getMouseGLPos conversion anchor missing')
+          write(name, t)
+
+          # Stage-clear banner belongs to the HUD canvas center, not a fixed 600px X.
+          name = 'HelloWorldHud.cpp'
+          t = read(name)
+          old = '            mStageClearLabel->setPosition(ccp(600.0f, 375.0f));'
+          new = '            mStageClearLabel->setPosition(ccp(mHudCanvas->getContentSize().width * 0.5f, 375.0f));  // center on any viewport width'
+          if old in t: t = t.replace(old, new, 1)
+          elif 'mHudCanvas->getContentSize().width * 0.5f, 375.0f' not in t:
+              raise SystemExit('StageClear position anchor missing')
+          write(name, t)
+
+          # AndroidInput uses getLocationInView() (screen/view pixels) for the legacy
+          # cursor shim, so its frame dimensions must stay in physical view pixels.
+          name = 'android/AndroidInput.cpp'
+          t = read(name)
+          old = 'CCSize mfmVisible = CCDirector::sharedDirector()->getVisibleSize();\n                  mfm_android::cursor()[2] = mfmVisible.width; mfm_android::cursor()[3] = mfmVisible.height;'
+          new = 'CCSize mfmFrame = CCEGLView::sharedOpenGLView()->getFrameSize();\n                  mfm_android::cursor()[2] = mfmFrame.width; mfm_android::cursor()[3] = mfmFrame.height;'
+          if old in t: t = t.replace(old, new, 1)
+          elif 'mfm_android::cursor()[2] = mfmFrame.width;' not in t:
+              raise SystemExit('AndroidInput cursor frame-size anchor missing')
+          old = '        if (p.x < 640) { if (joyTouch < 0) { joyTouch = t->getID(); joyBase = p; analogOff(); } }'
+          new = '''                  CCSize visible = CCDirector::sharedDirector()->getVisibleSize();
+                  CCPoint origin = CCDirector::sharedDirector()->getVisibleOrigin();
+                  if (p.x < origin.x + visible.width * 0.5f) { if (joyTouch < 0) { joyTouch = t->getID(); joyBase = p; analogOff(); } }'''
+          if old in t: t = t.replace(old, new, 1)
+          elif 'visible.width * 0.5f' not in t:
+              raise SystemExit('AndroidInput left/right touch split anchor missing')
+          write(name, t)
+          print('Widescreen layout: MainMenu centered; ChapterSelect centered/background fitted; StageClear centered; touch split adapted')
+          PYWIDE_LAYOUT
           cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
           // Видео на Android: проигрывает MP4 штатным VideoView через JNI (Java: com.mfm.game.VideoHelper).
           #include "GameVideoPlayer.h"
