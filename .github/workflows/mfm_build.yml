@@ -36,6 +36,7 @@ jobs:
           test -s support/mfm-ios-spawn-classes.zip
           test -s support/apply_mfm_widescreen.py
           test -s support/apply_mfm_edge_hud.py
+          test -s support/apply_mfm_frontend_edge_layout.py
           ls -lh dl support
 
       - name: Cocos2d-x 2.2.6 (полный дистрибутив с готовыми библиотеками)
@@ -585,6 +586,7 @@ jobs:
           # Widescreen scene/UI and touch-coordinate fixes live in the external support bundle.
           python3 support/apply_mfm_widescreen.py "$P/Classes"
           python3 support/apply_mfm_edge_hud.py "$P/Classes"
+          python3 support/apply_mfm_frontend_edge_layout.py "$P/Classes"
           cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
           // Видео на Android: проигрывает MP4 штатным VideoView через JNI (Java: com.mfm.game.VideoHelper).
           #include "GameVideoPlayer.h"
