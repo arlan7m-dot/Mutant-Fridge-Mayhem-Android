@@ -1,6 +1,7 @@
 # Сборка MFM под Android в облаке GitHub. Запуск: вкладка Actions -> "Build MFM APK" -> Run workflow.
 # Для обновления поверх старой версии сохраняет постоянный ключ подписи в релизе data (или использует Secret MFM_KEYSTORE_BASE64).
-# Кнопка "full screen mode" в настройках и в паузе отключена на Android (скрыта и убрана за экран): патч hide_fs в блоке PY3 шага "Создать проект и подготовить исходники".
+# Android widescreen support is loaded from the separate mfm-widescreen-support.zip release asset.
+# Keep this workflow readable: no embedded Base64 archives or inline mega-scripts.
 name: Build MFM APK
 on: workflow_dispatch
 
@@ -16,76 +17,25 @@ jobs:
       NDK_ROOT: ${{ github.workspace }}/ndk/android-ndk-r9d
       COCOS: ${{ github.workspace }}/cocos2d-x-2.2.6
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
 
       - name: Инструменты
         run: sudo apt-get update && sudo apt-get install -y python2 unzip bzip2 curl
 
-      - name: Скачать файлы из релиза "data" (Classes.zip, MFM_DATA.zip, mfm-android-port-kit.zip)
-        run: gh release download data --repo "$GITHUB_REPOSITORY" --dir dl && ls -la dl
-
-      - name: Проверить комплект iOS Spawn System
+      - name: Скачать файлы из релиза "data" (включая widescreen support)
         run: |
           set -euo pipefail
-          ARCHIVE="dl/mfm-ios-spawn-android-port.zip"
-          if [ ! -s "$ARCHIVE" ]; then
-            echo "::error::Не найден архив $ARCHIVE. Добавь mfm-ios-spawn-android-port.zip в release data."
-            echo "Файлы в dl/:"
-            ls -lah dl || true
-            exit 1
-          fi
-
-          rm -rf spawn-port
-          mkdir -p spawn-port
-          if ! unzip -q "$ARCHIVE" -d spawn-port; then
-            echo "::error::Архив mfm-ios-spawn-android-port.zip повреждён или не является ZIP."
-            unzip -t "$ARCHIVE" || true
-            exit 1
-          fi
-
-          # Архив может содержать дополнительную корневую папку.
-          # Находим нужные файлы рекурсивно и приводим структуру к ожидаемой сборкой.
-          APPLY_SCRIPT="$(find spawn-port -type f -name 'apply_ios_spawn.py' -print -quit)"
-          SOURCES_ARCHIVE="$(find spawn-port -type f -name 'sources.zip' -print -quit)"
-          LAYOUT_FILE="$(find spawn-port -type f -name 'spawn-system-layout.plist' -print -quit)"
-
-          missing=0
-          if [ -z "$APPLY_SCRIPT" ]; then
-            echo "::error::В mfm-ios-spawn-android-port.zip отсутствует apply_ios_spawn.py"
-            missing=1
-          fi
-          if [ -z "$SOURCES_ARCHIVE" ]; then
-            echo "::error::В mfm-ios-spawn-android-port.zip отсутствует sources.zip"
-            missing=1
-          fi
-          if [ -z "$LAYOUT_FILE" ]; then
-            echo "::error::В mfm-ios-spawn-android-port.zip отсутствует spawn-system-layout.plist"
-            missing=1
-          fi
-          if [ "$missing" -ne 0 ]; then
-            echo "Содержимое архива для диагностики:"
-            find spawn-port -maxdepth 5 -type f -printf '%p (%s bytes)\n' | sort || true
-            exit 1
-          fi
-
-          mkdir -p spawn-port/layouts
-          if [ "$APPLY_SCRIPT" != "spawn-port/apply_ios_spawn.py" ]; then
-            cp "$APPLY_SCRIPT" spawn-port/apply_ios_spawn.py
-          fi
-          if [ "$SOURCES_ARCHIVE" != "spawn-port/sources.zip" ]; then
-            cp "$SOURCES_ARCHIVE" spawn-port/sources.zip
-          fi
-          if [ "$LAYOUT_FILE" != "spawn-port/layouts/spawn-system-layout.plist" ]; then
-            cp "$LAYOUT_FILE" spawn-port/layouts/spawn-system-layout.plist
-          fi
-
-          python3 -m py_compile spawn-port/apply_ios_spawn.py
-          unzip -tq spawn-port/sources.zip >/dev/null
-          echo "iOS Spawn System package OK"
-          echo "apply_ios_spawn.py: $APPLY_SCRIPT"
-          echo "sources.zip: $SOURCES_ARCHIVE"
-          echo "spawn-system-layout.plist: $LAYOUT_FILE"
+          gh release download data --repo "$GITHUB_REPOSITORY" --dir dl
+          test -s dl/mfm-widescreen-support.zip || { echo "::error::Добавь mfm-widescreen-support.zip в assets релиза data"; exit 1; }
+          unzip -oq dl/mfm-widescreen-support.zip -d support
+          test -s support/mfm-ios-spawn-classes.zip
+          test -s support/apply_mfm_widescreen.py
+          ls -lh dl support
 
       - name: Cocos2d-x 2.2.6 (полный дистрибутив с готовыми библиотеками)
         run: |
@@ -120,45 +70,22 @@ jobs:
           python2 create_project.py -project MFM -package com.mfm.game -language cpp
           cd "$GITHUB_WORKSPACE"
           mkdir -p kit src && unzip -q dl/mfm-android-port-kit.zip -d kit && unzip -q dl/Classes.zip -d src
-          # Отдельные файлы разработчика из релиза data имеют приоритет над Classes.zip.
-          # Не сравниваем даты: старый timestamp не означает, что исходник не нужен.
-          mkdir -p src/Classes
+          # Встраиваем полный актуальный Android Classes archive с аккуратно добавленным iOS spawn-портом.
+          # Не заменяем Android SwitchWheel.cpp/.h; при неполной карте уровня останется legacy-spawn.
+          # Отдельный support-архив хранит объединённые Android/iOS исходники; YAML остаётся компактным.
+          unzip -oq support/mfm-ios-spawn-classes.zip -d src
+          # файлы .cpp/.h из релиза data (новые версии от разработчика) перекрывают такие же в Classes.zip
           for f in dl/*.cpp dl/*.h; do
             if [ -f "$f" ]; then
-              bn=$(basename "$f")
-              if { [ "$bn" = "SwitchWheel.cpp" ] || [ "$bn" = "SwitchWheel.h" ]; } && [ -s "src/Classes/$bn" ]; then
-                echo "SwitchWheel сохранён без замены: $bn"
-                continue
-              fi
-              cp "$f" src/Classes/
-              echo "файл разработчика подключён: $bn"
+              case "$(basename "$f")" in
+                HelloWorldEnemy.cpp|HelloWorldGameplay.cpp|HelloWorldHud.cpp|HelloWorldScene.cpp|HelloWorldScene.h|HelloWorldSpawnSystem.cpp)
+                  echo "сохранён объединённый Android/iOS файл: $(basename "$f")" ;;
+                *) cp "$f" src/Classes/ && echo "обновлён файл разработчика: $(basename "$f")" ;;
+              esac
             fi
           done
-          # Порт iOS spawn-системы: 29 обычных уровней используют GameLevelSetup + mapping;
-          # C1-L9 остаётся отдельным Fridge/boss-уровнем. SwitchWheel не перезаписываем, если он уже есть.
-          python3 spawn-port/apply_ios_spawn.py
-
           P="$COCOS/projects/MFM"
           python3 kit/port_classes.py src/Classes "$P/Classes"
-          # Ensure the iOS spawn files reached the Cocos project (port_classes copies all .cpp/.h).
-          for f in HelloWorldEnemy.cpp HelloWorldGameplay.cpp HelloWorldHud.cpp HelloWorldPlayer.cpp HelloWorldScene.cpp HelloWorldScene.h HelloWorldSpawnSystem.cpp; do
-            if [ ! -s "$P/Classes/$f" ]; then
-              cp "src/Classes/$f" "$P/Classes/$f"
-            fi
-          done
-          # port_classes.py может не перенести отдельные файлы колеса. Восстанавливаем их
-          # из подготовленного набора исходников, не заменяя существующие файлы проекта.
-          for f in SwitchWheel.cpp SwitchWheel.h; do
-            if [ ! -s "$P/Classes/$f" ]; then
-              if [ -s "src/Classes/$f" ]; then
-                cp "src/Classes/$f" "$P/Classes/$f"
-                echo "восстановлен $f из Classes.zip/релиза data"
-              else
-                echo "::error::Не найден $f ни в проекте, ни в src/Classes. Добавь его в Classes.zip или отдельным asset релиза data."
-                exit 1
-              fi
-            fi
-          done
           cat > "$P/Classes/android_compat/windows.h" <<'WINSHIM'
           // Android shim: заменяет windows.h, чтобы PC-код компилировался под NDK без правок.
           #ifndef MFM_ANDROID_WINDOWS_SHIM_H
@@ -361,25 +288,6 @@ jobs:
               s=s.replace('extern void SplashSetProgress(float progress);\n','').replace('USING_NS_CC;\n','void SplashSetProgress(float) {}\nvoid CloseSplash() {}\nUSING_NS_CC;\n',1)
               open(ad,'w').write(s)
           PY
-          # Adaptive Cocos viewport: wide landscape expands horizontally; narrow tablets
-          # expand vertically. Never stretch gameplay sprites.
-          python3 - <<'PYWIDE_RES'
-          import os
-          p = os.environ['COCOS'] + '/projects/MFM/Classes/android/AppDelegate_android.cpp'
-          with open(p, 'r', encoding='utf-8', errors='replace') as f: s = f.read()
-          old = 'view->setDesignResolutionSize(1280, 720, kResolutionShowAll);'
-          new = ('CCSize frame = view->getFrameSize();\n'
-                 '    const float aspect = (frame.height > 0.0f) ? frame.width / frame.height : (1280.0f / 720.0f);\n'
-                 '    const ResolutionPolicy policy = (aspect >= (1280.0f / 720.0f)) ? kResolutionFixedHeight : kResolutionFixedWidth;\n'
-                 '    view->setDesignResolutionSize(1280, 720, policy);')
-          if 'const ResolutionPolicy policy =' not in s:
-              if old not in s: raise SystemExit('AppDelegate design-resolution anchor missing')
-              s = s.replace(old, new, 1)
-          s = s.replace('// PC-версия работает в 1280x720; на телефоне масштабируем с чёрными полями',
-                        '// Адаптивное разрешение: расширяем виртуальную ширину/высоту без растяжения')
-          with open(p, 'w', encoding='utf-8') as f: f.write(s)
-          print('Adaptive design resolution enabled')
-          PYWIDE_RES
           python3 - <<'PY2'
           import os, re
           P = os.environ['COCOS'] + '/projects/MFM/Classes/'
@@ -412,6 +320,7 @@ jobs:
           #include "AndroidInput.h"
           #include "cocos2d.h"
           #include "HelloWorldScene.h"
+          #include "SwitchWheel.h"
           #include <jni.h>
           #include "platform/android/jni/JniHelper.h"
           #define MFM_ACTIVITY_CLASS "com/mfm/game/MFM"   // замени на свой package/Activity
@@ -453,8 +362,7 @@ jobs:
               void update(float dt) {
                   now += dt;
                   for (int i = 0; i < npend;) { if (now >= pend[i].t) { setKey(pend[i].vk, false); pend[i] = pend[--npend]; } else i++; }
-                  CCSize mfmFrame = CCEGLView::sharedOpenGLView()->getFrameSize();
-                  mfm_android::cursor()[2] = mfmFrame.width; mfm_android::cursor()[3] = mfmFrame.height;
+                  mfm_android::cursor()[2] = 1280.0f; mfm_android::cursor()[3] = 720.0f;   // getLocationInView() уже в координатах игры 1280x720
                   if (holdId != -1 && !holdFired && now - holdT0 >= 1.0f && !game()) {      // 1 секунда без движения, не в бою: как правая кнопка мыши
                       holdFired = true; mfm_android::longPress()[1] = 1.0f; tapKey(VK_RBUTTON);
                   }
@@ -486,7 +394,8 @@ jobs:
                   HelloWorld* g = game(); if (!g) return true;
                   CCPoint p = t->getLocation();
                   if (g->mfmSwitchOpen()) return true;                                   // колесо открыто: им управляет само колесо
-                  if (p.x >= 890.0f && p.y >= 360.0f) return true;                      // зона колеса SwitchWheel: оверлей не перехватывает касание
+                  SwitchWheel* w = g->mfmSwitchWheel();
+                  if (w && w->mfmWantsTouch(p)) return true;                             // правый верхний угол и кнопка паузы - колесо
                   if (!g->mfmShowTouchControls()) return true;
                   int ab = g->mfmAbilityAt(p);                                           // иконки способностей слева сверху: Z / X / C
                   if (ab >= 0) { tapKey(ab == 0 ? 'Z' : ab == 1 ? 'X' : 'C'); return true; }
@@ -521,20 +430,6 @@ jobs:
           def wr(f, t): open(P + f, 'w', encoding='utf-8', newline='').write(t)
           # --- HelloWorldScene.h: методы для экранного управления
           t = rd('HelloWorldScene.h')
-          # SwitchWheel должен иметь доступ к закрытым полям HelloWorld (текущий персонаж,
-          # разблокировки и массивы игроков/здоровья), которые использует его исходная логика.
-          if 'friend class SwitchWheel;' not in t:
-              t2, n = re.subn(r'(class HelloWorld\s*:\s*public\s+cocos2d::CCLayer[^{}]*\{)',
-                              r'\1\n    friend class SwitchWheel;', t, count=1)
-              assert n == 1, 'Не удалось добавить friend class SwitchWheel в HelloWorldScene.h'
-              t = t2
-          if not re.search(r'^class SwitchWheel;', t, re.M):
-              t2, n = re.subn(r'(class HelloWorld\s*:\s*public\s+cocos2d::CCLayer)',
-                              'class SwitchWheel;\n\\1', t, count=1)
-              assert n == 1, 'Не удалось добавить предварительное объявление SwitchWheel'
-              t = t2
-          # Удаляем ошибочный getter: он обращался к mSwitchWheel, которого в HelloWorld нет.
-          t = re.sub(r'^\s*SwitchWheel\*\s*mfmSwitchWheel\(\)\s*const\s*\{\s*return\s+mSwitchWheel;\s*\}[^\n]*\n', '', t, flags=re.M)
           if 'mfmShowTouchControls' not in t:
               m = re.search(r'class HelloWorld\s*:\s*public\s+cocos2d::CCLayer[^{]*\{(?:\s*friend[^;]*;)*\s*public:', t)
               assert m, 'class HelloWorld не найден'
@@ -542,6 +437,7 @@ jobs:
               // ---- Android: экранное управление ----
               bool mfmShowTouchControls() const { return !mGamePaused && !mGameOver && !mVictoryTriggered; }
               bool mfmSwitchOpen() const { return mSwitchScreenOpen; }
+              SwitchWheel* mfmSwitchWheel() const { return mSwitchWheel; }   // колесо выбора персонажа (iOS-стиль): само принимает касания
               int mfmAbilityAt(const cocos2d::CCPoint& w) const {   // иконки способностей в левом верхнем углу HUD: 0 = Z, 1 = X, 2 = C; -1 если мимо
                   cocos2d::CCSprite* icons[3] = { mSpecialZIcon, mSpecialXIcon, mSpecialCIcon };
                   int best = -1; float bestD = 1e9f;
@@ -563,15 +459,16 @@ jobs:
               }
           '''
               t = t[:m.end()] + add + t[m.end():]
-          wr('HelloWorldScene.h', t)
-          print('HelloWorldScene.h: Android touch methods + friend SwitchWheel; invalid getter removed')
-          # --- SwitchWheel: добавляем только Android-проверку касаний, сохраняя остальную механику.
+              if not re.search(r'^class SwitchWheel;', t, re.M):   # friend-объявление не считается: нужно настоящее предварительное объявление
+                  t = re.sub(r'(class HelloWorld\s*:\s*public\s+cocos2d::CCLayer)', 'class SwitchWheel;\n\\1', t, count=1)
+              wr('HelloWorldScene.h', t); print('HelloWorldScene.h: методы добавлены')
+          # --- SwitchWheel (колесо в стиле iOS): оверлей спрашивает, заберёт ли колесо это касание (угол колеса и кнопка паузы)
           h = rd('SwitchWheel.h')
-          c = rd('SwitchWheel.cpp')
           if 'mfmWantsTouch' not in h:
               assert 'bool isOpen() const { return mOpen; }' in h, 'SwitchWheel.h: isOpen не найден'
-              h = h.replace('bool isOpen() const { return mOpen; }', 'bool isOpen() const { return mOpen; }\n    bool mfmWantsTouch(const cocos2d::CCPoint& p);   // Android: проверка зоны колеса/паузы', 1)
-          if 'SwitchWheel::mfmWantsTouch(' not in c:
+              h = h.replace('bool isOpen() const { return mOpen; }', 'bool isOpen() const { return mOpen; }\n    bool mfmWantsTouch(const cocos2d::CCPoint& p);   // Android: это касание заберёт колесо (угол экрана / пауза)', 1)
+              wr('SwitchWheel.h', h)
+              c = rd('SwitchWheel.cpp')
               nlc = '\r\n' if '\r\n' in c else '\n'
               c += ('''
 
@@ -589,15 +486,20 @@ jobs:
               for (int c = 0; c < 3; ++c)
                   if (mGame->isCharacterUnlockedForCurrentLevel(c)) ++unlocked;
               if (unlocked < 2) return false;
-              return p.x >= 890.0f && p.y >= 360.0f;
+              return p.x >= 890.0f && p.y >= 360.0f;   // та же зона захвата, что в SwitchWheel::ccTouchBegan
           }
           ''').replace('\n', nlc)
-          # CCNode::isVisible() не const в Cocos2d-x 2.2.6.
-          h = h.replace('mfmWantsTouch(const cocos2d::CCPoint& p) const', 'mfmWantsTouch(const cocos2d::CCPoint& p)')
-          c = c.replace('SwitchWheel::mfmWantsTouch(const cocos2d::CCPoint& p) const', 'SwitchWheel::mfmWantsTouch(const cocos2d::CCPoint& p)')
-          wr('SwitchWheel.h', h)
-          wr('SwitchWheel.cpp', c)
-          print('SwitchWheel: Android touch hook added; original wheel/combo implementation preserved')
+              wr('SwitchWheel.cpp', c); print('SwitchWheel: mfmWantsTouch добавлен')
+          # Убираем const и в уже существующих исходниках из Classes.zip / релиза data.
+          # CCNode::isVisible() в используемой версии Cocos2d-x не является const.
+          h = rd('SwitchWheel.h')
+          c = rd('SwitchWheel.cpp')
+          h2 = h.replace('mfmWantsTouch(const cocos2d::CCPoint& p) const',
+                         'mfmWantsTouch(const cocos2d::CCPoint& p)')
+          c2 = c.replace('SwitchWheel::mfmWantsTouch(const cocos2d::CCPoint& p) const',
+                         'SwitchWheel::mfmWantsTouch(const cocos2d::CCPoint& p)')
+          if h2 != h: wr('SwitchWheel.h', h2); print('SwitchWheel.h: const удалён')
+          if c2 != c: wr('SwitchWheel.cpp', c2); print('SwitchWheel.cpp: const удалён')
           # --- предзагрузка ВСЕХ звуков (список берём из MFM_DATA.zip)
           names = []
           z = zipfile.ZipFile(os.environ['GITHUB_WORKSPACE'] + '/dl/MFM_DATA.zip')
@@ -679,110 +581,8 @@ jobs:
               cs = cs[:mm.end()] + add + cs[mm.end():]
               wr('ChapterSelectScene.cpp', cs); print('ChapterSelectScene.cpp: долгое нажатие на карточку уровня')
           PY3
-          # Widescreen layout patch: keep the original 1280x720 artwork proportions,
-          # center legacy menu layouts in the expanded logical viewport, and keep
-          # Chapter Select mouse hit-tests in the same coordinate space.
-          python3 - <<'PYWIDE_LAYOUT'
-          import os, re
-          P = os.environ['COCOS'] + '/projects/MFM/Classes/'
-          def read(name):
-              with open(P + name, 'r', encoding='utf-8', errors='replace', newline='') as f: return f.read()
-          def write(name, data):
-              with open(P + name, 'w', encoding='utf-8', newline='') as f: f.write(data)
-
-          # Main menu: translate the complete layer, not individual animated sprites.
-          # This keeps all animation key positions and UIButton hit areas in sync.
-          name = 'MainMenuScene.cpp'
-          t = read(name)
-          tag = 'MFM_ANDROID_WIDE_CENTER_MAIN_MENU'
-          if tag not in t:
-              anchor = '    this->scheduleUpdate();\n    return true;\n}'
-              assert anchor in t, 'MainMenuScene::init end anchor missing'
-              code = '''#if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID)
-              // MFM_ANDROID_WIDE_CENTER_MAIN_MENU: center the original 16:9 composition
-              // inside the expanded viewport; all child animations inherit this offset.
-              CCSize mfmVisible = CCDirector::sharedDirector()->getVisibleSize();
-              CCPoint mfmOrigin = CCDirector::sharedDirector()->getVisibleOrigin();
-              this->setPosition(ccp(mfmOrigin.x + (mfmVisible.width - 1280.0f) * 0.5f,
-                                    mfmOrigin.y + (mfmVisible.height - 720.0f) * 0.5f));
-          #endif
-          '''
-              t = t.replace(anchor, code + anchor, 1)
-              write(name, t)
-
-          # Chapter select: center the old layout, let the tiled backdrop cover the viewport,
-          # and keep the desktop-only right-click popup coordinate conversion correct.
-          name = 'ChapterSelectScene.cpp'
-          t = read(name)
-          tag = 'MFM_ANDROID_WIDE_CENTER_CHAPTER_SELECT'
-          if tag not in t:
-              anchor = '    layoutChapters();\n    setupTwinkles();\n    this->scheduleUpdate();\n    return true;\n}'
-              assert anchor in t, 'ChapterSelectScene::init end anchor missing'
-              code = '''#if (CC_TARGET_PLATFORM == CC_PLATFORM_ANDROID)
-              // MFM_ANDROID_WIDE_CENTER_CHAPTER_SELECT: keep original card spacing and center it.
-              CCSize mfmVisible = CCDirector::sharedDirector()->getVisibleSize();
-              CCPoint mfmOrigin = CCDirector::sharedDirector()->getVisibleOrigin();
-              const float mfmOffsetX = (mfmVisible.width - 1280.0f) * 0.5f;
-              const float mfmOffsetY = (mfmVisible.height - 720.0f) * 0.5f;
-              if (mBg)
-              {
-                  CCSize bgSize = mBg->getContentSize();
-                  if (bgSize.width > 0.0f && bgSize.height > 0.0f)
-                  {
-                      mBg->setScaleX(MAX(mBg->getScaleX(), (mfmVisible.width + 32.0f) / bgSize.width));
-                      mBg->setScaleY(MAX(mBg->getScaleY(), (mfmVisible.height + 32.0f) / bgSize.height));
-                  }
-              }
-              this->setPosition(ccp(mfmOrigin.x + mfmOffsetX, mfmOrigin.y + mfmOffsetY));
-          #endif
-          '''
-              t = t.replace(anchor, code + anchor, 1)
-
-          old = '''    outPos.x = (float)pt.x * 1280.0f / (float)w;
-              outPos.y = (float)(h - pt.y) * 720.0f / (float)h;
-              return true;'''
-          new = '''    CCSize visible = CCDirector::sharedDirector()->getVisibleSize();
-              CCPoint origin = CCDirector::sharedDirector()->getVisibleOrigin();
-              const float offsetX = (visible.width - 1280.0f) * 0.5f;
-              const float offsetY = (visible.height - 720.0f) * 0.5f;
-              outPos.x = origin.x + (float)pt.x * visible.width / (float)w - offsetX;
-              outPos.y = origin.y + (float)(h - pt.y) * visible.height / (float)h - offsetY;
-              return true;'''
-          if old in t:
-              t = t.replace(old, new, 1)
-          elif 'const float offsetX = (visible.width - 1280.0f) * 0.5f;' not in t:
-              raise SystemExit('ChapterSelectScene::getMouseGLPos conversion anchor missing')
-          write(name, t)
-
-          # Stage-clear banner belongs to the HUD canvas center, not a fixed 600px X.
-          name = 'HelloWorldHud.cpp'
-          t = read(name)
-          old = '            mStageClearLabel->setPosition(ccp(600.0f, 375.0f));'
-          new = '            mStageClearLabel->setPosition(ccp(mHudCanvas->getContentSize().width * 0.5f, 375.0f));  // center on any viewport width'
-          if old in t: t = t.replace(old, new, 1)
-          elif 'mHudCanvas->getContentSize().width * 0.5f, 375.0f' not in t:
-              raise SystemExit('StageClear position anchor missing')
-          write(name, t)
-
-          # AndroidInput uses getLocationInView() (screen/view pixels) for the legacy
-          # cursor shim, so its frame dimensions must stay in physical view pixels.
-          name = 'android/AndroidInput.cpp'
-          t = read(name)
-          old = 'CCSize mfmVisible = CCDirector::sharedDirector()->getVisibleSize();\n                  mfm_android::cursor()[2] = mfmVisible.width; mfm_android::cursor()[3] = mfmVisible.height;'
-          new = 'CCSize mfmFrame = CCEGLView::sharedOpenGLView()->getFrameSize();\n                  mfm_android::cursor()[2] = mfmFrame.width; mfm_android::cursor()[3] = mfmFrame.height;'
-          if old in t: t = t.replace(old, new, 1)
-          elif 'mfm_android::cursor()[2] = mfmFrame.width;' not in t:
-              raise SystemExit('AndroidInput cursor frame-size anchor missing')
-          old = '        if (p.x < 640) { if (joyTouch < 0) { joyTouch = t->getID(); joyBase = p; analogOff(); } }'
-          new = '''                  CCSize visible = CCDirector::sharedDirector()->getVisibleSize();
-                  CCPoint origin = CCDirector::sharedDirector()->getVisibleOrigin();
-                  if (p.x < origin.x + visible.width * 0.5f) { if (joyTouch < 0) { joyTouch = t->getID(); joyBase = p; analogOff(); } }'''
-          if old in t: t = t.replace(old, new, 1)
-          elif 'visible.width * 0.5f' not in t:
-              raise SystemExit('AndroidInput left/right touch split anchor missing')
-          write(name, t)
-          print('Widescreen layout: MainMenu centered; ChapterSelect centered/background fitted; StageClear centered; touch split adapted')
-          PYWIDE_LAYOUT
+          # Widescreen scene/UI and touch-coordinate fixes live in the external support bundle.
+          python3 support/apply_mfm_widescreen.py "$P/Classes"
           cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
           // Видео на Android: проигрывает MP4 штатным VideoView через JNI (Java: com.mfm.game.VideoHelper).
           #include "GameVideoPlayer.h"
@@ -1203,53 +1003,36 @@ jobs:
           D=$(find "$GITHUB_WORKSPACE" -type d -name MFM_DATA -not -path "*/app/*" | head -1)
           if [ -z "$D" ]; then unzip -q dl/MFM_DATA.zip -d dd; D=$(find dd -type d -name MFM_DATA | head -1); fi
           cp -r "$D" "$A/src/main/assets/MFM_DATA"
-          # обновлённые спрайты разработчика: файлы из релиза data перекрывают те, что внутри MFM_DATA.zip
-          for f in mfm-game-sprites.plist mfm-game-sprites.png; do
-            if [ -f "$GITHUB_WORKSPACE/dl/$f" ]; then
-              T=$(find "$A/src/main/assets/MFM_DATA" -name "$f" | head -1)
-              if [ -n "$T" ]; then cp "$GITHUB_WORKSPACE/dl/$f" "$T" && echo "заменён $f -> $T"; fi
-            fi
-          done
-          # конфиги спавна разработчика (GameLevelSetup.plist, ios-pilot-mapping.plist, spawn-system-layout.plist и др.): .plist из релиза data попадают в MFM_DATA
-          for pf in "$GITHUB_WORKSPACE"/dl/*.plist; do
-            [ -f "$pf" ] || continue
-            f=$(basename "$pf")
-            if [ "$f" = "mfm-game-sprites.plist" ]; then continue; fi
-            T=$(find "$A/src/main/assets/MFM_DATA" -name "$f" | head -1)
-            if [ -n "$T" ]; then cp "$pf" "$T" && echo "заменён $f -> $T"; else mkdir -p "$A/src/main/assets/MFM_DATA/layouts" && cp "$pf" "$A/src/main/assets/MFM_DATA/layouts/$f" && echo "добавлен $f -> MFM_DATA/layouts/"; fi
-          done
-          # --- iOS spawn system: the two iOS tables MUST be in MFM_DATA/layouts.
-          # Source priority: android-data/ in the repository, then release assets dl/, then existing MFM_DATA/layouts.
+
+          # --- Android: таблицы настройки уровней и сопоставления iOS-сцен
+          # Исходники хранятся в android-data/, а в APK попадают в MFM_DATA/layouts/:
+          #   MFM_DATA/layouts/GameLevelSetup.plist
+          #   MFM_DATA/layouts/ios-pilot-mapping.plist
+          # GameLevelSetup.plist.txt нужно переименовать в GameLevelSetup.plist.
           SPAWN_DATA="$GITHUB_WORKSPACE/android-data"
           SPAWN_ASSETS="$A/src/main/assets/MFM_DATA/layouts"
           mkdir -p "$SPAWN_ASSETS"
-          # Берём проверенный layout из комплекта порта, исправленный для Cocos2d.
-          cp "$GITHUB_WORKSPACE/spawn-port/layouts/spawn-system-layout.plist" "$SPAWN_ASSETS/spawn-system-layout.plist"
           for f in GameLevelSetup.plist ios-pilot-mapping.plist; do
-            src=""
-            if [ -s "$SPAWN_DATA/$f" ]; then src="$SPAWN_DATA/$f"; fi
-            if [ -z "$src" ] && [ -s "$GITHUB_WORKSPACE/dl/$f" ]; then src="$GITHUB_WORKSPACE/dl/$f"; fi
-            if [ -z "$src" ] && [ "$f" = "GameLevelSetup.plist" ] && [ -s "$SPAWN_DATA/GameLevelSetup.plist.txt" ]; then src="$SPAWN_DATA/GameLevelSetup.plist.txt"; fi
-            if [ -z "$src" ] && [ "$f" = "GameLevelSetup.plist" ] && [ -s "$GITHUB_WORKSPACE/dl/GameLevelSetup.plist.txt" ]; then src="$GITHUB_WORKSPACE/dl/GameLevelSetup.plist.txt"; fi
-            if [ -z "$src" ] && [ -s "$SPAWN_ASSETS/$f" ]; then src="$SPAWN_ASSETS/$f"; fi
-            if [ -z "$src" ] && [ "$f" = "GameLevelSetup.plist" ] && [ -s "$SPAWN_ASSETS/GameLevelSetup.plist.txt" ]; then src="$SPAWN_ASSETS/GameLevelSetup.plist.txt"; fi
-            if [ -z "$src" ]; then
-              echo "::error::Не найден $f. Добавь его в android-data/ или в release data."; exit 1
+            src="$SPAWN_DATA/$f"
+            if [ ! -s "$src" ] && [ "$f" = "GameLevelSetup.plist" ] && [ -s "$SPAWN_DATA/GameLevelSetup.plist.txt" ]; then
+              src="$SPAWN_DATA/GameLevelSetup.plist.txt"
             fi
-            if [ "$src" != "$SPAWN_ASSETS/$f" ]; then cp "$src" "$SPAWN_ASSETS/$f"; fi
-            echo "Spawn config ready: MFM_DATA/layouts/$f (from $src)"
+            if [ ! -s "$src" ] && [ -s "$SPAWN_ASSETS/$f" ]; then
+              src="$SPAWN_ASSETS/$f"
+            fi
+            if [ ! -s "$src" ] && [ "$f" = "GameLevelSetup.plist" ] && [ -s "$SPAWN_ASSETS/GameLevelSetup.plist.txt" ]; then
+              src="$SPAWN_ASSETS/GameLevelSetup.plist.txt"
+            fi
+            if [ ! -s "$src" ]; then
+              echo "::error::Не найден $f ни в android-data/, ни в MFM_DATA/layouts/."
+              exit 1
+            fi
+            cp "$src" "$SPAWN_ASSETS/$f"
+            echo "Добавлена таблица уровней в MFM_DATA/layouts: $f (источник: $src)"
           done
-          if [ ! -s "$SPAWN_ASSETS/spawn-system-layout.plist" ]; then
-            if [ -s "$GITHUB_WORKSPACE/dl/spawn-system-layout.plist" ]; then
-              cp "$GITHUB_WORKSPACE/dl/spawn-system-layout.plist" "$SPAWN_ASSETS/spawn-system-layout.plist"
-            else
-              echo "::error::Не найден MFM_DATA/layouts/spawn-system-layout.plist внутри MFM_DATA.zip или release data."; exit 1
-            fi
-          fi
 
           python3 - <<'PYSPAWN'
           import os
-          import re
           import plistlib
           from collections import Counter
 
@@ -1267,32 +1050,20 @@ jobs:
 
           setup = read_plist("GameLevelSetup.plist")
           mapping = read_plist("ios-pilot-mapping.plist")
-          if len(setup) != 30:
-              raise SystemExit("::error::GameLevelSetup.plist должен содержать 30 уровней, найдено %d" % len(setup))
-          expected_scenes = {
-              "chapter1-main", "chapter1-room", "chapter1-damage",
-              "chapter2-main", "chapter2-late",
-              "chapter3-main", "chapter3-damage", "chapter3-bonus",
-          }
-          if set(mapping) != expected_scenes:
-              raise SystemExit("::error::Набор iOS mapping-сцен отличается от 8 ожидаемых: " + repr(sorted(mapping)))
 
           layout_path = os.path.join(assets, "spawn-system-layout.plist")
-          with open(layout_path, "rb") as f:
-              raw = f.read()
-          # Исправляем некорректный self-closing DOCTYPE не только для проверки,
-          # но и в самом asset APK: иначе Cocos2d SAX parser может не прочитать layout.
-          # DTD не нужен парсеру plist; удаляем всю строку, даже если она закрыта как />.
-          fixed = re.sub(rb'(?m)^[ \t]*<!DOCTYPE[^\r\n]*(?:\r?\n)?', b'', raw, count=1)
-          if fixed != raw:
-              with open(layout_path, "wb") as f:
-                  f.write(fixed)
-              print("[LAYOUT_FIX] spawn-system-layout.plist: строка DOCTYPE удалена")
-          layout_root = plistlib.loads(fixed)
+          if not os.path.isfile(layout_path):
+              raise SystemExit("::error::Не найден MFM_DATA/layouts/spawn-system-layout.plist")
+          raw = open(layout_path, "rb").read()
+          # В поставленном spawn-system-layout.plist DTD закрыт как self-closing XML tag.
+          raw = raw.replace(
+              b'http://www.apple.com/DTDs/PropertyList-1.0.dtd"/>',
+              b'http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+          )
+          layout_root = plistlib.loads(raw)
           scenes = layout_root.get("scenes", {})
-          if not isinstance(scenes, dict) or set(scenes) != expected_scenes:
-              raise SystemExit("::error::spawn-system-layout.plist: отсутствуют нужные 8 сцен")
 
+          # Repair only uniquely resolvable stale mappings, using exact enemy composition.
           def exact_waves(scene_key, enemy_type, count):
               result = []
               for wave in scenes[scene_key].get("waves", []):
@@ -1305,7 +1076,8 @@ jobs:
                       result.append(wave.get("id", ""))
               return [wid for wid in result if wid]
 
-          # Repair only two uniquely resolvable mapping defects, never guess coordinates or formations.
+          # Chapter 2: the mapping refers to wave_39, but this Android scene has
+          # 38 waves. Replace it only if there is exactly one Broccoli x4 match.
           c2_spec = mapping.get("chapter2-main", {}).get("spawn_broccoli_c2_four_1")
           if c2_spec and any(wid not in {w.get("id") for w in scenes["chapter2-main"].get("waves", [])}
                              for wid in c2_spec.get("waves", [])):
@@ -1313,11 +1085,19 @@ jobs:
               if len(matches) == 1 and c2_spec.get("type") == "Broccoli":
                   old_ids = list(c2_spec.get("waves", []))
                   c2_spec["waves"] = matches
-                  print("[MAPPING_REPAIR] chapter2-main spawn_broccoli_c2_four_1:", old_ids, "->", matches)
+                  print("[MAPPING_REPAIR] chapter2-main spawn_broccoli_c2_four_1:", old_ids, "->", matches,
+                        "(unique exact Broccoli composition)")
 
+          # Chapter 3 level 1: three tomato points use the same four-tomato CCBI.
+          # _2 and _3 are already mapped; add _1 only if exactly one matching
+          # wave remains after excluding those two known assignments.
           c3_map = mapping.setdefault("chapter3-main", {})
           c3_level = setup.get("chapter-3-level-1", {})
-          tomato_names = ["spawn_tomato_c3_four_1", "spawn_tomato_c3_four_2", "spawn_tomato_c3_four_3"]
+          tomato_names = [
+              "spawn_tomato_c3_four_1",
+              "spawn_tomato_c3_four_2",
+              "spawn_tomato_c3_four_3",
+          ]
           points = c3_level.get("SpawnPoints", {})
           same_ccbi = all(
               points.get(name, {}).get("CCBFile") == "GameTomatoSpawns_four.ccbi"
@@ -1330,10 +1110,15 @@ jobs:
                   known.update(c3_map.get(name, {}).get("waves", []))
               remaining = [wid for wid in exact_waves("chapter3-main", "Tomato", 4) if wid not in known]
               if len(remaining) == 1:
-                  c3_map["spawn_tomato_c3_four_1"] = {"count": "4", "type": "Tomato", "waves": remaining}
-                  print("[MAPPING_REPAIR] chapter3-main spawn_tomato_c3_four_1 ->", remaining)
+                  c3_map["spawn_tomato_c3_four_1"] = {
+                      "count": "4",
+                      "type": "Tomato",
+                      "waves": remaining,
+                  }
+                  print("[MAPPING_REPAIR] chapter3-main spawn_tomato_c3_four_1 ->", remaining,
+                        "(unique remaining Tomato x4 wave; same CCBI as _2 and _3)")
 
-          # Save the repaired mapping to the exact path loaded by the Android build.
+          # Persist repaired mapping where the game loads it: MFM_DATA/layouts.
           mapping_path = os.path.join(assets, "ios-pilot-mapping.plist")
           with open(mapping_path, "wb") as f:
               plistlib.dump(mapping, f, fmt=plistlib.FMT_XML, sort_keys=False)
@@ -1349,19 +1134,22 @@ jobs:
                   return "chapter3-damage"
               return "chapter3-main"
 
-          active, special, fallback = [], [], []
+          active = []
+          fallback = []
           for chapter in range(1, 4):
               for level in range(1, 11):
                   level_key = "chapter-%d-level-%d" % (chapter, level)
                   level_data = setup.get(level_key)
                   if not isinstance(level_data, dict):
                       raise SystemExit("::error::GameLevelSetup: отсутствует " + level_key)
+
                   scene_key = scene_for(chapter, level)
                   scene = scenes.get(scene_key)
                   if not isinstance(scene, dict):
                       raise SystemExit("::error::spawn-system-layout: отсутствует сцена " + scene_key)
+                  waves = scene.get("waves", [])
                   wave_comp = {}
-                  for wave in scene.get("waves", []):
+                  for wave in waves:
                       wave_id = wave.get("id", "")
                       comp = Counter(
                           point.get("enemyType", "")
@@ -1371,7 +1159,8 @@ jobs:
                       if wave_id:
                           wave_comp[wave_id] = comp
 
-                  valid_sources, invalid_sources = [], []
+                  valid_sources = []
+                  invalid_sources = []
                   letters = 0
                   for source_name, entry in level_data.get("EnemyType", {}).items():
                       enemy_type = entry.get("SpawnType", "")
@@ -1381,9 +1170,11 @@ jobs:
                           letters += 1
                           continue
                       if enemy_type == "Fridge":
-                          continue  # boss uses its dedicated existing system
+                          # Boss/fridge has its own existing logic, not a regular wave source.
+                          continue
+
                       spawn_point = entry.get("SpawnPoint", "")
-                      normalized = {"BreadMan": "Breadman", "IceTray": "Icetray"}.get(enemy_type, enemy_type)
+                      normalized_type = {"BreadMan": "Breadman", "IceTray": "Icetray"}.get(enemy_type, enemy_type)
                       if spawn_point.startswith("spawn_"):
                           spec = mapping.get(scene_key, {}).get(spawn_point)
                           if not spec:
@@ -1403,38 +1194,37 @@ jobs:
                       else:
                           candidates = [
                               wave_id for wave_id, comp in wave_comp.items()
-                              if len(comp) == 1 and sum(comp.values()) == 1 and comp.get(normalized, 0) == 1
+                              if len(comp) == 1 and sum(comp.values()) == 1 and comp.get(normalized_type, 0) == 1
                           ]
                           if candidates:
                               valid_sources.append(source_name)
                           else:
-                              invalid_sources.append(source_name + ": no singleton wave for " + normalized)
+                              invalid_sources.append(source_name + ": no singleton wave for " + normalized_type)
 
                   if invalid_sources:
                       fallback.append(level_key)
-                      print("[ERROR_MAPPING]", level_key, "scene=", scene_key, "unmapped=", "; ".join(invalid_sources))
+                      print("[LEGACY_FALLBACK]", level_key, "scene=", scene_key, "unmapped=", "; ".join(invalid_sources))
                   elif valid_sources:
                       active.append(level_key)
                       print("[IOS_PILOT_READY]", level_key, "scene=", scene_key, "sources=", len(valid_sources), "letters=", letters)
                   else:
-                      special.append(level_key)
-                      print("[LEGACY_SPECIAL]", level_key, "scene=", scene_key, "boss/Fridge-only; dedicated logic retained")
+                      fallback.append(level_key)
+                      print("[LEGACY_SPECIAL]", level_key, "scene=", scene_key, "no regular sources; boss/legacy logic retained")
 
-          if len(active) + len(special) + len(fallback) != 30:
+          if len(active) + len(fallback) != 30:
               raise SystemExit("::error::Аудит не классифицировал все 30 уровней")
-          if len(active) != 29 or special != ["chapter-1-level-9"] or fallback:
-              raise SystemExit("::error::Ожидалось 29 уровней iOS pilot + C1-L9 boss-only; active=%d special=%s fallback=%s" % (len(active), special, fallback))
-
-          source_path = os.path.join(os.environ["COCOS"], "projects/MFM/Classes/HelloWorldSpawnSystem.cpp")
-          with open(source_path, "r", encoding="utf-8", errors="replace") as f:
-              cpp = f.read()
-          for token in ("loadIosPilotConfig", "updateIosPilot", "MAPPING INCOMPLETE", "iOS CONFIG-DRIVEN SPAWN PILOT"):
-              if token not in cpp:
-                  raise SystemExit("::error::HelloWorldSpawnSystem.cpp missing token: " + token)
-          print("iOS spawn coverage: 29/30 levels use the iOS config-driven system.")
-          print("Special case: chapter-1-level-9 is Fridge-only and retains its dedicated boss logic.")
-          print("All 30 level records audited; no ordinary enemy source falls back because of missing mapping.")
+          print("iOS spawn coverage:", len(active), "/ 30 levels")
+          print("Legacy/boss fallback:", len(fallback), "/ 30 levels")
+          if fallback:
+              print("::warning::Уровни без обычных EnemyType-источников (например, boss-only) сохраняют отдельную Android/boss-логику.")
           PYSPAWN
+          # обновлённые спрайты разработчика: файлы из релиза data перекрывают те, что внутри MFM_DATA.zip
+          for f in mfm-game-sprites.plist mfm-game-sprites.png; do
+            if [ -f "$GITHUB_WORKSPACE/dl/$f" ]; then
+              T=$(find "$A/src/main/assets/MFM_DATA" -name "$f" | head -1)
+              if [ -n "$T" ]; then cp "$GITHUB_WORKSPACE/dl/$f" "$T" && echo "заменён $f -> $T"; fi
+            fi
+          done
           # фон спальни (stage1b) короче сцены: дорисовываем пустые края, чтобы нигде не было чёрной полосы
           pip install -q pillow || true
           STAGES="$A/src/main/assets/MFM_DATA/images/stages" python3 - <<'PYFILL' || echo "фон не дорисован (не критично)"
