@@ -361,6 +361,27 @@ jobs:
               s=s.replace('extern void SplashSetProgress(float progress);\n','').replace('USING_NS_CC;\n','void SplashSetProgress(float) {}\nvoid CloseSplash() {}\nUSING_NS_CC;\n',1)
               open(ad,'w').write(s)
           PY
+          # Adaptive aspect ratio: expand horizontally on wide displays and vertically
+          # on narrower displays. Preserve sprite proportions and avoid letterboxing.
+          # The scene camera already uses getVisibleSize()/getVisibleOrigin().
+          python3 - <<'PYWIDE'
+          import os
+          p = os.environ['COCOS'] + '/projects/MFM/Classes/android/AppDelegate_android.cpp'
+          s = open(p, encoding='utf-8', errors='replace').read()
+          old = 'view->setDesignResolutionSize(1280, 720, kResolutionShowAll);'
+          new = ('CCSize frame = view->getFrameSize();\n'
+                 '    const float aspect = (frame.height > 0.0f) ? frame.width / frame.height : (1280.0f / 720.0f);\n'
+                 '    const ResolutionPolicy policy = (aspect >= (1280.0f / 720.0f)) ? kResolutionFixedHeight : kResolutionFixedWidth;\n'
+                 '    view->setDesignResolutionSize(1280, 720, policy);')
+          if 'const ResolutionPolicy policy =' not in s:
+              if old not in s:
+                  raise SystemExit('Не найдено место настройки design resolution в AppDelegate_android.cpp')
+              s = s.replace(old, new, 1)
+          s = s.replace('// PC-версия работает в 1280x720; на телефоне масштабируем с чёрными полями',
+                        '// Адаптивное разрешение: расширяем виртуальную ширину или высоту без растяжения')
+          open(p, 'w', encoding='utf-8').write(s)
+          print('Widescreen: FixedHeight для wide, FixedWidth для narrow; пропорции сохранены')
+          PYWIDE
           python3 - <<'PY2'
           import os, re
           P = os.environ['COCOS'] + '/projects/MFM/Classes/'
@@ -434,7 +455,8 @@ jobs:
               void update(float dt) {
                   now += dt;
                   for (int i = 0; i < npend;) { if (now >= pend[i].t) { setKey(pend[i].vk, false); pend[i] = pend[--npend]; } else i++; }
-                  mfm_android::cursor()[2] = 1280.0f; mfm_android::cursor()[3] = 720.0f;   // getLocationInView() уже в координатах игры 1280x720
+                  CCSize visible = CCDirector::sharedDirector()->getVisibleSize();
+                  mfm_android::cursor()[2] = visible.width; mfm_android::cursor()[3] = visible.height;
                   if (holdId != -1 && !holdFired && now - holdT0 >= 1.0f && !game()) {      // 1 секунда без движения, не в бою: как правая кнопка мыши
                       holdFired = true; mfm_android::longPress()[1] = 1.0f; tapKey(VK_RBUTTON);
                   }
@@ -456,7 +478,13 @@ jobs:
                   // клавиши нужны только остальному коду (туториал и т.п.), движение их больше не использует
                   setKey(VK_LEFT, a[0] < -0.38f); setKey(VK_RIGHT, a[0] > 0.38f); setKey(VK_UP, a[1] > 0.38f); setKey(VK_DOWN, a[1] < -0.38f);
               }
-              void track(CCTouch* t) { CCPoint p = t->getLocationInView(); mfm_android::cursor()[0] = p.x; mfm_android::cursor()[1] = p.y; }
+              void track(CCTouch* t) {
+                  // Cocos2d-x 2.2.6 уже переводит getLocationInView() в логические координаты
+                  // после применения FixedHeight/FixedWidth. Повторно масштабировать нельзя.
+                  CCPoint p = t->getLocationInView();
+                  mfm_android::cursor()[0] = p.x;
+                  mfm_android::cursor()[1] = p.y;
+              }
               // Игровые слои «поглощают» касания, поэтому слушаем ПЕРВЫМИ (приоритет -10000) и ничего не поглощаем.
               virtual void registerWithTouchDispatcher() { CCDirector::sharedDirector()->getTouchDispatcher()->addTargetedDelegate(this, -10000, false); }
               bool ccTouchBegan(CCTouch* t, CCEvent*) {
@@ -470,7 +498,9 @@ jobs:
                   if (!g->mfmShowTouchControls()) return true;
                   int ab = g->mfmAbilityAt(p);                                           // иконки способностей слева сверху: Z / X / C
                   if (ab >= 0) { tapKey(ab == 0 ? 'Z' : ab == 1 ? 'X' : 'C'); return true; }
-                  if (p.x < 640) { if (joyTouch < 0) { joyTouch = t->getID(); joyBase = p; analogOff(); } }                  // левая половина: движение
+                  CCSize visible = CCDirector::sharedDirector()->getVisibleSize();
+                  CCPoint origin = CCDirector::sharedDirector()->getVisibleOrigin();
+                  if (p.x < origin.x + visible.width * 0.5f) { if (joyTouch < 0) { joyTouch = t->getID(); joyBase = p; analogOff(); } } // левая половина: движение
                   else if (atkTouch < 0) { atkTouch = t->getID(); setKey(VK_SPACE, true); }                                  // правая половина: атака
                   return true;
               }
