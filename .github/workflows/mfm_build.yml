@@ -820,47 +820,48 @@ jobs:
               with open(os.path.join(P, name), 'w', encoding='utf-8', newline='') as f:
                   f.write(data)
           
-          # 1) Move only the shop background artwork down; character sprite coordinates stay untouched.
-          for name, cls in (('ShopScene.cpp', 'ShopScene'), ('ShopOverlay.cpp', 'ShopOverlay')):
+          # 1) Move only background-layer children down. The Cover/Fill patch may replace
+          #    the old mBg variable, so do not depend on mBg->setPosition/addChild syntax.
+          for name, cls in (("ShopScene.cpp", "ShopScene"), ("ShopOverlay.cpp", "ShopOverlay")):
               src = read(name)
-              marker = 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40'
+              marker = "MFM_SHOP_FLOOR_ALIGNMENT_DROP_40"
               if marker not in src:
-                  anchor = 'void ' + cls + '::setupBackground()'
+                  anchor = "void " + cls + "::setupBackground()"
                   if anchor not in src:
-                      raise SystemExit(name + ': setupBackground anchor missing')
+                      raise SystemExit(name + ": setupBackground anchor missing")
                   begin = src.index(anchor)
-                  end = src.find('\nvoid ' + cls + '::', begin + len(anchor))
-                  if end < 0:
-                      end = len(src)
-                  block = src[begin:end]
-                  add_child = re.search(r'addChild\(mBg,\s*-?\d+\s*\);', block)
-                  if add_child:
-                      insert_at = add_child.end()
-                      block = block[:insert_at] + ' mBg->setPositionY(mBg->getPositionY() - 40.0f);' + block[insert_at:]
-                  else:
-                      # Fallback for variants where the background is positioned but attached elsewhere.
-                      call = block.find('mBg->setPosition(')
-                      if call < 0:
-                          raise SystemExit(name + ': cannot locate shop background placement')
-                      depth = 0
-                      opened = False
-                      close = -1
-                      for i in range(block.find('(', call), len(block)):
-                          if block[i] == '(':
-                              depth += 1; opened = True
-                          elif block[i] == ')':
-                              depth -= 1
-                              if opened and depth == 0:
-                                  close = i + 1
-                                  break
-                      if close < 0:
-                          raise SystemExit(name + ': malformed mBg->setPosition call')
-                      if close < len(block) and block[close] == ';':
-                          close += 1
-                      block = block[:close] + ' mBg->setPositionY(mBg->getPositionY() - 40.0f);' + block[close:]
-                  src = src[:begin] + '// ' + marker + '\n' + block + src[end:]
+                  brace = src.find("{", begin)
+                  if brace < 0:
+                      raise SystemExit(name + ": setupBackground body missing")
+                  depth = 0
+                  end_body = -1
+                  for i in range(brace, len(src)):
+                      if src[i] == "{":
+                          depth += 1
+                      elif src[i] == "}":
+                          depth -= 1
+                          if depth == 0:
+                              end_body = i
+                              break
+                  if end_body < 0:
+                      raise SystemExit(name + ": malformed setupBackground body")
+                  # setupBackground creates only the background layer. Shift its negative-z
+                  # child nodes, leaving all character sprites and their coordinates untouched.
+                  floor_shift = ("\n              // MFM_SHOP_FLOOR_ALIGNMENT_DROP_40: shift background art only; never move characters.\n"
+                      "              CCArray* mfmFloorChildren = this->getChildren();\n"
+                      "              if (mfmFloorChildren) {\n"
+                      "                  CCObject* mfmFloorObj = NULL;\n"
+                      "                  CCARRAY_FOREACH(mfmFloorChildren, mfmFloorObj) {\n"
+                      "                      CCNode* mfmFloorNode = (CCNode*)mfmFloorObj;\n"
+                      "                      if (mfmFloorNode && mfmFloorNode->getZOrder() < 0) {\n"
+                      "                          mfmFloorNode->setPositionY(mfmFloorNode->getPositionY() - 40.0f);\n"
+                      "                      }\n"
+                      "                  }\n"
+                      "              }\n          ")
+                  src = src[:end_body] + floor_shift + src[end_body:]
                   write(name, src)
-          
+              if marker not in read(name):
+                  raise SystemExit(name + ": background floor offset was not installed")
           # 2) Edge-anchor the Power-Ups shelf and its toggle button, keeping the original slide easing.
           for name in ('ShopScene.cpp', 'ShopOverlay.cpp'):
               src = read(name)
