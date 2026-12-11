@@ -1059,11 +1059,15 @@ jobs:
             exit 1
           fi
           test -d "$D/images" || { echo "::error::В полном MFM_DATA отсутствует images/"; exit 1; }
-          test -d "$D/sounds" || { echo "::error::В полном MFM_DATA отсутствует sounds/"; exit 1; }
+          # В этой версии игры звуки лежат в audio/sfx (а не в sounds/).
+          test -d "$D/audio/sfx" || { echo "::error::В MFM_DATA отсутствует audio/sfx/ — проверь архив"; exit 1; }
+          test -d "$D/audio/music" || { echo "::error::В MFM_DATA отсутствует audio/music/ — проверь архив"; exit 1; }
           cp -a "$D" "$A/src/main/assets/MFM_DATA"
           echo "FULL MFM_DATA copied from Release archive:"
           du -sh "$A/src/main/assets/MFM_DATA"
-          find "$A/src/main/assets/MFM_DATA" -type f | wc -l
+          echo "MFM_DATA total files: $(find "$A/src/main/assets/MFM_DATA" -type f | wc -l)"
+          echo "SFX files: $(find "$A/src/main/assets/MFM_DATA/audio/sfx" -type f | wc -l)"
+          echo "Music files: $(find "$A/src/main/assets/MFM_DATA/audio/music" -type f | wc -l)"
           # Ресурсы нового набора механик разработчика: layout-файлы и обновлённый GUI atlas.
           mkdir -p "$A/src/main/assets/MFM_DATA/layouts" "$A/src/main/assets/MFM_DATA/images/GUI"
           cp developer-mechanics/layouts/character-tool-layout.plist "$A/src/main/assets/MFM_DATA/layouts/character-tool-layout.plist"
