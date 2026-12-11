@@ -90,6 +90,32 @@ jobs:
           done
           P="$COCOS/projects/MFM"
           python3 kit/port_classes.py src/Classes "$P/Classes"
+          # Cocos2d-x stores game sources in projects/MFM/Classes. The widescreen
+          # helper has a legacy lookup at projects/MFM/proj.android/Classes.
+          # Make that old path resolve to the real source directory without copying
+          # or replacing any game source files.
+          mkdir -p "$P/proj.android"
+          if [ ! -e "$P/proj.android/Classes" ]; then
+            ln -s ../Classes "$P/proj.android/Classes"
+          elif [ ! -L "$P/proj.android/Classes" ]; then
+            # If an older project template created a real directory, fill only missing files.
+            mkdir -p "$P/proj.android/Classes"
+            cp -an "$P/Classes/." "$P/proj.android/Classes/"
+          fi
+          if [ ! -s "$P/Classes/MainMenuScene.cpp" ]; then
+            MENU_SRC="$(find src -type f -name MainMenuScene.cpp -print -quit)"
+            if [ -n "$MENU_SRC" ]; then
+              cp "$MENU_SRC" "$P/Classes/MainMenuScene.cpp"
+            fi
+          fi
+          if [ ! -s "$P/Classes/MainMenuScene.cpp" ]; then
+            echo "::error::MainMenuScene.cpp не найден после переноса Classes.zip. Содержимое исходников:"
+            find src "$P/Classes" -maxdepth 3 -type f -name '*MainMenu*' -print || true
+            exit 1
+          fi
+          test -s "$P/proj.android/Classes/MainMenuScene.cpp" || { echo "::error::Не разрешился legacy-путь proj.android/Classes/MainMenuScene.cpp"; exit 1; }
+          echo "MainMenuScene.cpp найден: $P/Classes/MainMenuScene.cpp"
+          echo "Legacy path OK: $P/proj.android/Classes/MainMenuScene.cpp"
           cat > "$P/Classes/android_compat/windows.h" <<'WINSHIM'
           // Android shim: заменяет windows.h, чтобы PC-код компилировался под NDK без правок.
           #ifndef MFM_ANDROID_WINDOWS_SHIM_H
@@ -1005,19 +1031,19 @@ jobs:
           }
           VHJAVA
           cp -r "$P/libs/." "$A/src/main/jniLibs/"
-          # Всегда берём ПОЛНЫЕ оригинальные ресурсы только из MFM_DATA.zip.
-          # Не ищем случайную папку MFM_DATA в других архивах: там могут быть лишь новые ассеты.
+          # Всегда используем полные оригинальные ресурсы из MFM_DATA.zip.
+          # Не выбираем случайную папку MFM_DATA из других архивов: там могут быть только новые ассеты.
           ORIGINAL_DATA="$GITHUB_WORKSPACE/original-game-data"
           rm -rf "$ORIGINAL_DATA" "$A/src/main/assets/MFM_DATA"
           mkdir -p "$ORIGINAL_DATA"
           unzip -q "$GITHUB_WORKSPACE/dl/MFM_DATA.zip" -d "$ORIGINAL_DATA"
-          D=$(find "$ORIGINAL_DATA" -type d -name MFM_DATA -print -quit)
+          D="$(find "$ORIGINAL_DATA" -type d -name MFM_DATA -print -quit)"
           if [ -z "$D" ] || [ ! -d "$D/images" ]; then
             echo "::error::В MFM_DATA.zip не найдена полная папка MFM_DATA/images"
             exit 1
           fi
-          FILE_COUNT=$(find "$D" -type f | wc -l | tr -d ' ')
-          DATA_SIZE_MB=$(du -sm "$D" | awk '{print $1}')
+          FILE_COUNT="$(find "$D" -type f | wc -l | tr -d ' ')"
+          DATA_SIZE_MB="$(du -sm "$D" | awk '{print $1}')"
           echo "MFM_DATA files: $FILE_COUNT"
           echo "MFM_DATA size: ${DATA_SIZE_MB} MB"
           if [ "$FILE_COUNT" -lt 100 ] || [ "$DATA_SIZE_MB" -lt 20 ]; then
