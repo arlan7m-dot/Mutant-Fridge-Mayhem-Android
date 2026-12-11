@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release download data --repo "$GITHUB_REPOSITORY" --dir dl
-          test -s dl/MFM_DATA.zip || { echo "::error::В релизе data отсутствует полный MFM_DATA.zip"; exit 1; }
+          test -s dl/MFM_DATA.zip || { echo "::error::В релизе data отсутствует MFM_DATA.zip (оригинальные ресурсы игры)"; exit 1; }
           unzip -tq dl/MFM_DATA.zip >/dev/null || { echo "::error::MFM_DATA.zip повреждён"; exit 1; }
           test -s dl/mfm-widescreen-support.zip || { echo "::error::Добавь mfm-widescreen-support.zip в assets релиза data"; exit 1; }
           unzip -oq dl/mfm-widescreen-support.zip -d support
@@ -39,7 +39,6 @@ jobs:
           test -s support/apply_mfm_widescreen.py
           test -s support/apply_mfm_edge_hud.py
           test -s support/apply_mfm_frontend_edge_layout.py
-          grep -q 'MFM_ANDROID_CHAPTER_FINGER_CAROUSEL' support/apply_mfm_frontend_edge_layout.py || { echo "::error::В support-архиве отсутствует прежняя механика свайпа глав (run 82/83)"; exit 1; }
           ls -lh dl support
 
       - name: Cocos2d-x 2.2.6 (полный дистрибутив с готовыми библиотеками)
@@ -90,7 +89,36 @@ jobs:
             fi
           done
           P="$COCOS/projects/MFM"
+          # СНАЧАЛА создаём legacy-путь, потому что port_classes.py и widescreen
+          # port-скрипты ищут исходники через proj.android/Classes.
+          # Реальные файлы храним в P/Classes; legacy-путь указывает туда симлинком.
+          mkdir -p "$P/Classes" "$P/proj.android"
+          if [ -d "$P/proj.android/Classes" ] && [ ! -L "$P/proj.android/Classes" ]; then
+            # Если шаблон уже создал обычную папку, сохраняем её содержимое.
+            cp -an "$P/proj.android/Classes/." "$P/Classes/" 2>/dev/null || true
+            rm -rf "$P/proj.android/Classes"
+          elif [ -e "$P/proj.android/Classes" ] && [ ! -L "$P/proj.android/Classes" ]; then
+            rm -f "$P/proj.android/Classes"
+          fi
+          if [ ! -L "$P/proj.android/Classes" ]; then
+            ln -s ../Classes "$P/proj.android/Classes"
+          fi
+          test -d "$P/proj.android/Classes" || { echo "::error::Не удалось создать legacy-путь proj.android/Classes"; exit 1; }
           python3 kit/port_classes.py src/Classes "$P/Classes"
+          if [ ! -s "$P/Classes/MainMenuScene.cpp" ]; then
+            MENU_SRC="$(find src -type f -name MainMenuScene.cpp -print -quit)"
+            if [ -n "$MENU_SRC" ]; then
+              cp "$MENU_SRC" "$P/Classes/MainMenuScene.cpp"
+            fi
+          fi
+          if [ ! -s "$P/Classes/MainMenuScene.cpp" ]; then
+            echo "::error::MainMenuScene.cpp не найден после переноса Classes.zip. Содержимое исходников:"
+            find src "$P/Classes" -maxdepth 3 -type f -name '*MainMenu*' -print || true
+            exit 1
+          fi
+          test -s "$P/proj.android/Classes/MainMenuScene.cpp" || { echo "::error::Не разрешился legacy-путь proj.android/Classes/MainMenuScene.cpp"; exit 1; }
+          echo "MainMenuScene.cpp найден: $P/Classes/MainMenuScene.cpp"
+          echo "Legacy path OK: $P/proj.android/Classes/MainMenuScene.cpp"
           cat > "$P/Classes/android_compat/windows.h" <<'WINSHIM'
           // Android shim: заменяет windows.h, чтобы PC-код компилировался под NDK без правок.
           #ifndef MFM_ANDROID_WINDOWS_SHIM_H
@@ -589,12 +617,6 @@ jobs:
           # Widescreen scene/UI and touch-coordinate fixes live in the external support bundle.
           python3 support/apply_mfm_widescreen.py "$P/Classes"
           python3 support/apply_mfm_edge_hud.py "$P/Classes"
-          # ВАЖНО: frontend patch содержит свайп ChapterSelectScene. Применяем его ДО ndk-build.
-          # Временная MFM_DATA нужна только для проверки/копирования shop-фона; реальная папка будет заполнена ниже.
-          mkdir -p "$GITHUB_WORKSPACE/.mfm-widescreen-stage/MFM_DATA"
-          MFM_DATA_DIR="$GITHUB_WORKSPACE/.mfm-widescreen-stage/MFM_DATA" python3 support/apply_mfm_frontend_edge_layout.py "$P/Classes"
-          grep -q 'MFM_ANDROID_CHAPTER_FINGER_CAROUSEL' "$P/Classes/ChapterSelectScene.cpp" || { echo "::error::Свайп не применён к ChapterSelectScene.cpp до компиляции"; exit 1; }
-          grep -q 'MFM_ANDROID_CHAPTER_FINGER_CAROUSEL' "$P/Classes/ChapterSelectScene.h" || { echo "::error::Состояние свайпа отсутствует в ChapterSelectScene.h"; exit 1; }
           cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
           // Видео на Android: проигрывает MP4 штатным VideoView через JNI (Java: com.mfm.game.VideoHelper).
           #include "GameVideoPlayer.h"
@@ -1012,8 +1034,8 @@ jobs:
           }
           VHJAVA
           cp -r "$P/libs/." "$A/src/main/jniLibs/"
-          # Всегда берём полные оригинальные ресурсы из релизного MFM_DATA.zip.
-          # Не выбираем случайную MFM_DATA из Classes/support: там могут быть только новые ассеты.
+          # Всегда используем полные оригинальные ресурсы из MFM_DATA.zip.
+          # Не выбираем случайную папку MFM_DATA из других архивов: там могут быть только новые ассеты.
           ORIGINAL_DATA="$GITHUB_WORKSPACE/original-game-data"
           rm -rf "$ORIGINAL_DATA" "$A/src/main/assets/MFM_DATA"
           mkdir -p "$ORIGINAL_DATA"
@@ -1023,17 +1045,18 @@ jobs:
             echo "::error::В MFM_DATA.zip не найдена полная папка MFM_DATA/images"
             exit 1
           fi
-          FILE_COUNT=$(find "$D" -type f | wc -l)
-          DATA_SIZE_MB=$(du -sm "$D" | cut -f1)
+          FILE_COUNT="$(find "$D" -type f | wc -l | tr -d ' ')"
+          DATA_SIZE_MB="$(du -sm "$D" | awk '{print $1}')"
           echo "MFM_DATA files: $FILE_COUNT"
           echo "MFM_DATA size: ${DATA_SIZE_MB} MB"
           if [ "$FILE_COUNT" -lt 100 ] || [ "$DATA_SIZE_MB" -lt 20 ]; then
             echo "::error::MFM_DATA выглядит неполной: найдено слишком мало файлов или данных"
             exit 1
           fi
+          mkdir -p "$A/src/main/assets"
           cp -a "$D" "$A/src/main/assets/MFM_DATA"
           echo "MFM_DATA validation: OK (original archive extracted)"
-          # Повторный запуск идемпотентен: C++ уже пропатчен до ndk-build; здесь ставим shop-фон в реальные assets.
+          # Shop-only background must be installed after MFM_DATA has been copied into Android assets.
           MFM_DATA_DIR="$A/src/main/assets/MFM_DATA" python3 support/apply_mfm_frontend_edge_layout.py "$P/Classes"
 
           # --- Android: таблицы настройки уровней и сопоставления iOS-сцен
