@@ -31,8 +31,9 @@ jobs:
         run: |
           set -euo pipefail
           gh release download data --repo "$GITHUB_REPOSITORY" --dir dl
+          test -s dl/MFM_DATA.zip || { echo "::error::В релизе data отсутствует MFM_DATA.zip (оригинальные ресурсы игры)"; exit 1; }
+          unzip -tq dl/MFM_DATA.zip >/dev/null || { echo "::error::MFM_DATA.zip повреждён"; exit 1; }
           test -s dl/mfm-widescreen-support.zip || { echo "::error::Добавь mfm-widescreen-support.zip в assets релиза data"; exit 1; }
-          test -s dl/mfm-developer-mechanics.zip || { echo "::error::Добавь mfm-developer-mechanics.zip в assets релиза data"; exit 1; }
           unzip -oq dl/mfm-widescreen-support.zip -d support
           test -s support/mfm-ios-spawn-classes.zip
           test -s support/apply_mfm_widescreen.py
@@ -87,23 +88,6 @@ jobs:
               esac
             fi
           done
-          # Объединённые файлы разработчика: Android-изменения сохраняются, поверх добавляются новые механики.
-          rm -rf developer-mechanics
-          mkdir -p developer-mechanics
-          unzip -oq dl/mfm-developer-mechanics.zip -d developer-mechanics
-          test -s developer-mechanics/Classes/HelloWorldEnemy.cpp
-          test -s developer-mechanics/Classes/HelloWorldPlayer.cpp
-          test -s developer-mechanics/Classes/HelloWorldScene.h
-          test -s developer-mechanics/Classes/ShopScene.cpp
-          test -s developer-mechanics/Classes/ShopScene.h
-          test -s developer-mechanics/Classes/ShopOverlay.cpp
-          test -s developer-mechanics/Classes/ShopOverlay.h
-          test -s developer-mechanics/layouts/character-tool-layout.plist
-          test -s developer-mechanics/layouts/spawn-system-layout.plist
-          # Атлас с кадрами появления врагов (fx_goo2_000..008 и fx_goo2_glow_000..001).
-          test -s developer-mechanics/assets/MFM_DATA/images/GUI/mfm-game-sprites.plist
-          test -s developer-mechanics/assets/MFM_DATA/images/GUI/mfm-game-sprites.png
-          cp -r developer-mechanics/Classes/. src/Classes/
           P="$COCOS/projects/MFM"
           python3 kit/port_classes.py src/Classes "$P/Classes"
           cat > "$P/Classes/android_compat/windows.h" <<'WINSHIM'
@@ -1021,44 +1005,30 @@ jobs:
           }
           VHJAVA
           cp -r "$P/libs/." "$A/src/main/jniLibs/"
-          D=$(find "$GITHUB_WORKSPACE" -type d -name MFM_DATA -not -path "*/app/*" | head -1)
-          if [ -z "$D" ]; then unzip -q dl/MFM_DATA.zip -d dd; D=$(find dd -type d -name MFM_DATA | head -1); fi
-          cp -r "$D" "$A/src/main/assets/MFM_DATA"
-          # Новые layout-файлы: Character Tool + полный Spawn System из комплекта разработчика.
-          SPAWN_ASSETS="$A/src/main/assets/MFM_DATA/layouts"
-          mkdir -p "$SPAWN_ASSETS"
-          cp developer-mechanics/layouts/character-tool-layout.plist "$SPAWN_ASSETS/character-tool-layout.plist"
-          cp developer-mechanics/layouts/spawn-system-layout.plist "$SPAWN_ASSETS/spawn-system-layout.plist"
-          # Обновляем atlas именно в GUI search path, откуда AppDelegate загружает mfm-game-sprites.plist.
-          GUI_ASSETS="$A/src/main/assets/MFM_DATA/images/GUI"
-          mkdir -p "$GUI_ASSETS"
-          cp developer-mechanics/assets/MFM_DATA/images/GUI/mfm-game-sprites.plist "$GUI_ASSETS/mfm-game-sprites.plist"
-          cp developer-mechanics/assets/MFM_DATA/images/GUI/mfm-game-sprites.png "$GUI_ASSETS/mfm-game-sprites.png"
-          echo "Установлен atlas mfm-game-sprites: goo spawn frames + glow frames"
-          python3 - <<'PYMECH'
-          import os, plistlib
-          root = os.environ['GITHUB_WORKSPACE']
-          assets = os.path.join(root, 'app/src/main/assets/MFM_DATA/layouts')
-          def load_and_fix(name, required_key):
-              path = os.path.join(assets, name)
-              raw = open(path, 'rb').read()
-              raw = raw.replace(b'PropertyList-1.0.dtd"/>', b'PropertyList-1.0.dtd">')
-              data = plistlib.loads(raw)
-              if not isinstance(data, dict) or not isinstance(data.get(required_key), dict):
-                  raise SystemExit('::error::Некорректный layout: ' + name)
-              open(path, 'wb').write(raw)
-              print('layout OK:', name, '|', required_key, len(data[required_key]))
-              return data
-          char = load_and_fix('character-tool-layout.plist', 'overrides')
-          if len(char['overrides']) < 1000 or len(char.get('animationSockets', {})) < 1000:
-              raise SystemExit('::error::character-tool-layout.plist неполный: overrides/sockets')
-          spawn = load_and_fix('spawn-system-layout.plist', 'scenes')
-          expected = {'chapter1-main','chapter1-room','chapter1-damage','chapter2-main','chapter2-late','chapter3-main','chapter3-damage','chapter3-bonus'}
-          if set(spawn['scenes']) != expected:
-              raise SystemExit('::error::spawn-system-layout.plist: неверный набор сцен: ' + repr(sorted(spawn['scenes'])))
-          PYMECH
+          # Всегда берём ПОЛНЫЕ оригинальные ресурсы только из MFM_DATA.zip.
+          # Не ищем случайную папку MFM_DATA в других архивах: там могут быть лишь новые ассеты.
+          ORIGINAL_DATA="$GITHUB_WORKSPACE/original-game-data"
+          rm -rf "$ORIGINAL_DATA" "$A/src/main/assets/MFM_DATA"
+          mkdir -p "$ORIGINAL_DATA"
+          unzip -q "$GITHUB_WORKSPACE/dl/MFM_DATA.zip" -d "$ORIGINAL_DATA"
+          D=$(find "$ORIGINAL_DATA" -type d -name MFM_DATA -print -quit)
+          if [ -z "$D" ] || [ ! -d "$D/images" ]; then
+            echo "::error::В MFM_DATA.zip не найдена полная папка MFM_DATA/images"
+            exit 1
+          fi
+          FILE_COUNT=$(find "$D" -type f | wc -l | tr -d ' ')
+          DATA_SIZE_MB=$(du -sm "$D" | awk '{print $1}')
+          echo "MFM_DATA files: $FILE_COUNT"
+          echo "MFM_DATA size: ${DATA_SIZE_MB} MB"
+          if [ "$FILE_COUNT" -lt 100 ] || [ "$DATA_SIZE_MB" -lt 20 ]; then
+            echo "::error::MFM_DATA выглядит неполной: найдено слишком мало файлов или данных"
+            exit 1
+          fi
+          mkdir -p "$A/src/main/assets"
+          cp -a "$D" "$A/src/main/assets/MFM_DATA"
+          echo "MFM_DATA validation: OK (original archive extracted)"
           # Shop-only background must be installed after MFM_DATA has been copied into Android assets.
-          MFM_DATA_DIR="$A/src/main/assets/MFM_DATA" python3 support/apply_mfm_frontend_edge_layout.py "$COCOS/projects/MFM/Classes"
+          MFM_DATA_DIR="$A/src/main/assets/MFM_DATA" python3 support/apply_mfm_frontend_edge_layout.py "$P/Classes"
 
           # --- Android: таблицы настройки уровней и сопоставления iOS-сцен
           # Исходники хранятся в android-data/, а в APK попадают в MFM_DATA/layouts/:
@@ -1275,7 +1245,12 @@ jobs:
               print("::warning::Уровни без обычных EnemyType-источников (например, boss-only) сохраняют отдельную Android/boss-логику.")
           PYSPAWN
           # обновлённые спрайты разработчика: файлы из релиза data перекрывают те, что внутри MFM_DATA.zip
-          # Atlas уже зафиксирован в mfm-developer-mechanics.zip; не подменяем его случайной старой копией из корня релиза.
+          for f in mfm-game-sprites.plist mfm-game-sprites.png; do
+            if [ -f "$GITHUB_WORKSPACE/dl/$f" ]; then
+              T=$(find "$A/src/main/assets/MFM_DATA" -name "$f" | head -1)
+              if [ -n "$T" ]; then cp "$GITHUB_WORKSPACE/dl/$f" "$T" && echo "заменён $f -> $T"; fi
+            fi
+          done
           # фон спальни (stage1b) короче сцены: дорисовываем пустые края, чтобы нигде не было чёрной полосы
           pip install -q pillow || true
           STAGES="$A/src/main/assets/MFM_DATA/images/stages" python3 - <<'PYFILL' || echo "фон не дорисован (не критично)"
