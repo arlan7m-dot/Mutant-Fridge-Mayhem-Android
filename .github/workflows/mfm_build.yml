@@ -586,7 +586,6 @@ jobs:
           # Widescreen scene/UI and touch-coordinate fixes live in the external support bundle.
           python3 support/apply_mfm_widescreen.py "$P/Classes"
           python3 support/apply_mfm_edge_hud.py "$P/Classes"
-          python3 support/apply_mfm_frontend_edge_layout.py "$P/Classes"
           cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
           // Видео на Android: проигрывает MP4 штатным VideoView через JNI (Java: com.mfm.game.VideoHelper).
           #include "GameVideoPlayer.h"
@@ -1007,6 +1006,8 @@ jobs:
           D=$(find "$GITHUB_WORKSPACE" -type d -name MFM_DATA -not -path "*/app/*" | head -1)
           if [ -z "$D" ]; then unzip -q dl/MFM_DATA.zip -d dd; D=$(find dd -type d -name MFM_DATA | head -1); fi
           cp -r "$D" "$A/src/main/assets/MFM_DATA"
+          # Shop-only background must be installed after MFM_DATA has been copied into Android assets.
+          MFM_DATA_DIR="$A/src/main/assets/MFM_DATA" python3 support/apply_mfm_frontend_edge_layout.py "$P/Classes"
 
           # --- Android: таблицы настройки уровней и сопоставления iOS-сцен
           # Исходники хранятся в android-data/, а в APK попадают в MFM_DATA/layouts/:
