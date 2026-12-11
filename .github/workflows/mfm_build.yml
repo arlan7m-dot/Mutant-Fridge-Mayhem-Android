@@ -1007,7 +1007,7 @@ jobs:
           if [ -z "$D" ]; then unzip -q dl/MFM_DATA.zip -d dd; D=$(find dd -type d -name MFM_DATA | head -1); fi
           cp -r "$D" "$A/src/main/assets/MFM_DATA"
           # Shop-only background must be installed after MFM_DATA has been copied into Android assets.
-          MFM_DATA_DIR="$A/src/main/assets/MFM_DATA" python3 support/apply_mfm_frontend_edge_layout.py "$P/Classes"
+          MFM_DATA_DIR="$A/src/main/assets/MFM_DATA" python3 support/apply_mfm_frontend_edge_layout.py "$COCOS/projects/MFM/Classes"
 
           # --- Android: таблицы настройки уровней и сопоставления iOS-сцен
           # Исходники хранятся в android-data/, а в APK попадают в MFM_DATA/layouts/:
