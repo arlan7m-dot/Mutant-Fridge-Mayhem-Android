@@ -31,8 +31,9 @@ jobs:
         run: |
           set -euo pipefail
           gh release download data --repo "$GITHUB_REPOSITORY" --dir dl
+          test -s dl/MFM_DATA.zip || { echo "::error::В релизе data отсутствует MFM_DATA.zip (оригинальные ресурсы игры)"; exit 1; }
+          unzip -tq dl/MFM_DATA.zip >/dev/null || { echo "::error::MFM_DATA.zip повреждён"; exit 1; }
           test -s dl/mfm-widescreen-support.zip || { echo "::error::Добавь mfm-widescreen-support.zip в assets релиза data"; exit 1; }
-          test -s dl/mfm-developer-mechanics.zip || { echo "::error::Добавь mfm-developer-mechanics.zip в assets релиза data"; exit 1; }
           unzip -oq dl/mfm-widescreen-support.zip -d support
           test -s support/mfm-ios-spawn-classes.zip
           test -s support/apply_mfm_widescreen.py
@@ -87,25 +88,34 @@ jobs:
               esac
             fi
           done
-          # Объединённые файлы разработчика: Android-изменения сохраняются, поверх добавляются новые механики.
-          rm -rf developer-mechanics
-          mkdir -p developer-mechanics
-          unzip -oq dl/mfm-developer-mechanics.zip -d developer-mechanics
-          test -s developer-mechanics/Classes/HelloWorldEnemy.cpp
-          test -s developer-mechanics/Classes/HelloWorldPlayer.cpp
-          test -s developer-mechanics/Classes/HelloWorldScene.h
-          test -s developer-mechanics/Classes/ShopScene.cpp
-          test -s developer-mechanics/Classes/ShopScene.h
-          test -s developer-mechanics/Classes/ShopOverlay.cpp
-          test -s developer-mechanics/Classes/ShopOverlay.h
-          test -s developer-mechanics/layouts/character-tool-layout.plist
-          test -s developer-mechanics/layouts/spawn-system-layout.plist
-          # Атлас с кадрами появления врагов (fx_goo2_000..008 и fx_goo2_glow_000..001).
-          test -s developer-mechanics/assets/MFM_DATA/images/GUI/mfm-game-sprites.plist
-          test -s developer-mechanics/assets/MFM_DATA/images/GUI/mfm-game-sprites.png
-          cp -r developer-mechanics/Classes/. src/Classes/
           P="$COCOS/projects/MFM"
+          # Create the canonical Classes directory and legacy proj.android/Classes
+          # alias BEFORE port_classes.py: some kit versions inspect the legacy path
+          # while copying/validating sources. This avoids the missing MainMenuScene.cpp
+          # failure and keeps one canonical source tree (no stale duplicate copy).
+          mkdir -p "$P/Classes" "$P/proj.android"
+          if [ ! -e "$P/proj.android/Classes" ] && [ ! -L "$P/proj.android/Classes" ]; then
+            ln -s ../Classes "$P/proj.android/Classes"
+          elif [ -d "$P/proj.android/Classes" ] && [ ! -L "$P/proj.android/Classes" ]; then
+            cp -an "$P/proj.android/Classes/." "$P/Classes/" 2>/dev/null || true
+            rm -rf "$P/proj.android/Classes"
+            ln -s ../Classes "$P/proj.android/Classes"
+          fi
           python3 kit/port_classes.py src/Classes "$P/Classes"
+          if [ ! -s "$P/Classes/MainMenuScene.cpp" ]; then
+            MENU_SRC="$(find src -type f -name MainMenuScene.cpp -print -quit)"
+            if [ -n "$MENU_SRC" ]; then
+              cp "$MENU_SRC" "$P/Classes/MainMenuScene.cpp"
+            fi
+          fi
+          if [ ! -s "$P/Classes/MainMenuScene.cpp" ]; then
+            echo "::error::MainMenuScene.cpp не найден после переноса Classes.zip. Содержимое исходников:"
+            find src "$P/Classes" -maxdepth 3 -type f -name '*MainMenu*' -print || true
+            exit 1
+          fi
+          test -s "$P/proj.android/Classes/MainMenuScene.cpp" || { echo "::error::Не разрешился legacy-путь proj.android/Classes/MainMenuScene.cpp"; exit 1; }
+          echo "MainMenuScene.cpp найден: $P/Classes/MainMenuScene.cpp"
+          echo "Legacy path OK: $P/proj.android/Classes/MainMenuScene.cpp"
           cat > "$P/Classes/android_compat/windows.h" <<'WINSHIM'
           // Android shim: заменяет windows.h, чтобы PC-код компилировался под NDK без правок.
           #ifndef MFM_ANDROID_WINDOWS_SHIM_H
@@ -601,7 +611,12 @@ jobs:
               cs = cs[:mm.end()] + add + cs[mm.end():]
               wr('ChapterSelectScene.cpp', cs); print('ChapterSelectScene.cpp: долгое нажатие на карточку уровня')
           PY3
-          # Widescreen scene/UI and touch-coordinate fixes live in the external support bundle.
+          # Restore widescreen scene/UI and touch-coordinate fixes from the backup support bundle.
+          # The frontend script restores the main-menu edge layout, chapter background tiles,
+          # level-card spacing and finger-following chapter carousel.
+          for f in MainMenuScene.cpp ChapterSelectScene.cpp ChapterSelectScene.h ShopScene.cpp HelloWorldHud.cpp SwitchWheel.cpp; do
+            test -s "$P/Classes/$f" || { echo "::error::Для widescreen-патча отсутствует $P/Classes/$f"; exit 1; }
+          done
           python3 support/apply_mfm_widescreen.py "$P/Classes"
           python3 support/apply_mfm_edge_hud.py "$P/Classes"
           cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
@@ -1021,44 +1036,36 @@ jobs:
           }
           VHJAVA
           cp -r "$P/libs/." "$A/src/main/jniLibs/"
-          D=$(find "$GITHUB_WORKSPACE" -type d -name MFM_DATA -not -path "*/app/*" | head -1)
-          if [ -z "$D" ]; then unzip -q dl/MFM_DATA.zip -d dd; D=$(find dd -type d -name MFM_DATA | head -1); fi
-          cp -r "$D" "$A/src/main/assets/MFM_DATA"
-          # Новые layout-файлы: Character Tool + полный Spawn System из комплекта разработчика.
-          SPAWN_ASSETS="$A/src/main/assets/MFM_DATA/layouts"
-          mkdir -p "$SPAWN_ASSETS"
-          cp developer-mechanics/layouts/character-tool-layout.plist "$SPAWN_ASSETS/character-tool-layout.plist"
-          cp developer-mechanics/layouts/spawn-system-layout.plist "$SPAWN_ASSETS/spawn-system-layout.plist"
-          # Обновляем atlas именно в GUI search path, откуда AppDelegate загружает mfm-game-sprites.plist.
-          GUI_ASSETS="$A/src/main/assets/MFM_DATA/images/GUI"
-          mkdir -p "$GUI_ASSETS"
-          cp developer-mechanics/assets/MFM_DATA/images/GUI/mfm-game-sprites.plist "$GUI_ASSETS/mfm-game-sprites.plist"
-          cp developer-mechanics/assets/MFM_DATA/images/GUI/mfm-game-sprites.png "$GUI_ASSETS/mfm-game-sprites.png"
-          echo "Установлен atlas mfm-game-sprites: goo spawn frames + glow frames"
-          python3 - <<'PYMECH'
-          import os, plistlib
-          root = os.environ['GITHUB_WORKSPACE']
-          assets = os.path.join(root, 'app/src/main/assets/MFM_DATA/layouts')
-          def load_and_fix(name, required_key):
-              path = os.path.join(assets, name)
-              raw = open(path, 'rb').read()
-              raw = raw.replace(b'PropertyList-1.0.dtd"/>', b'PropertyList-1.0.dtd">')
-              data = plistlib.loads(raw)
-              if not isinstance(data, dict) or not isinstance(data.get(required_key), dict):
-                  raise SystemExit('::error::Некорректный layout: ' + name)
-              open(path, 'wb').write(raw)
-              print('layout OK:', name, '|', required_key, len(data[required_key]))
-              return data
-          char = load_and_fix('character-tool-layout.plist', 'overrides')
-          if len(char['overrides']) < 1000 or len(char.get('animationSockets', {})) < 1000:
-              raise SystemExit('::error::character-tool-layout.plist неполный: overrides/sockets')
-          spawn = load_and_fix('spawn-system-layout.plist', 'scenes')
-          expected = {'chapter1-main','chapter1-room','chapter1-damage','chapter2-main','chapter2-late','chapter3-main','chapter3-damage','chapter3-bonus'}
-          if set(spawn['scenes']) != expected:
-              raise SystemExit('::error::spawn-system-layout.plist: неверный набор сцен: ' + repr(sorted(spawn['scenes'])))
-          PYMECH
-          # Shop-only background must be installed after MFM_DATA has been copied into Android assets.
-          MFM_DATA_DIR="$A/src/main/assets/MFM_DATA" python3 support/apply_mfm_frontend_edge_layout.py "$COCOS/projects/MFM/Classes"
+          # Всегда используем полные оригинальные ресурсы из MFM_DATA.zip.
+          # Не выбираем случайную папку MFM_DATA из других архивов: там могут быть только новые ассеты.
+          ORIGINAL_DATA="$GITHUB_WORKSPACE/original-game-data"
+          rm -rf "$ORIGINAL_DATA" "$A/src/main/assets/MFM_DATA"
+          mkdir -p "$ORIGINAL_DATA"
+          unzip -q "$GITHUB_WORKSPACE/dl/MFM_DATA.zip" -d "$ORIGINAL_DATA"
+          D="$(find "$ORIGINAL_DATA" -type d -name MFM_DATA -print -quit)"
+          if [ -z "$D" ] || [ ! -d "$D/images" ]; then
+            echo "::error::В MFM_DATA.zip не найдена полная папка MFM_DATA/images"
+            exit 1
+          fi
+          FILE_COUNT="$(find "$D" -type f | wc -l | tr -d ' ')"
+          DATA_SIZE_MB="$(du -sm "$D" | awk '{print $1}')"
+          echo "MFM_DATA files: $FILE_COUNT"
+          echo "MFM_DATA size: ${DATA_SIZE_MB} MB"
+          if [ "$FILE_COUNT" -lt 100 ] || [ "$DATA_SIZE_MB" -lt 20 ]; then
+            echo "::error::MFM_DATA выглядит неполной: найдено слишком мало файлов или данных"
+            exit 1
+          fi
+          mkdir -p "$A/src/main/assets"
+          cp -a "$D" "$A/src/main/assets/MFM_DATA"
+          echo "MFM_DATA validation: OK (original archive extracted)"
+          # Restore frontend widescreen layout after the full game assets are in place.
+          # This also reinstates the draggable chapter carousel and widescreen level cards.
+          MFM_DATA_DIR="$A/src/main/assets/MFM_DATA" python3 support/apply_mfm_frontend_edge_layout.py "$P/Classes"
+          grep -q 'MFM_ANDROID_FRONTEND_EDGE_MENU' "$P/Classes/MainMenuScene.cpp"
+          grep -q 'MFM_ANDROID_CHAPTER_FINGER_CAROUSEL' "$P/Classes/ChapterSelectScene.cpp"
+          grep -q 'MFM_ANDROID_CHAPTER_FINGER_CAROUSEL' "$P/Classes/ChapterSelectScene.h"
+          grep -q 'MFM_ANDROID_CHAPTER_BG_TILES' "$P/Classes/ChapterSelectScene.cpp"
+          echo 'Widescreen frontend validation: menu + draggable chapter carousel + level layout OK'
 
           # --- Android: таблицы настройки уровней и сопоставления iOS-сцен
           # Исходники хранятся в android-data/, а в APK попадают в MFM_DATA/layouts/:
@@ -1275,7 +1282,12 @@ jobs:
               print("::warning::Уровни без обычных EnemyType-источников (например, boss-only) сохраняют отдельную Android/boss-логику.")
           PYSPAWN
           # обновлённые спрайты разработчика: файлы из релиза data перекрывают те, что внутри MFM_DATA.zip
-          # Atlas уже зафиксирован в mfm-developer-mechanics.zip; не подменяем его случайной старой копией из корня релиза.
+          for f in mfm-game-sprites.plist mfm-game-sprites.png; do
+            if [ -f "$GITHUB_WORKSPACE/dl/$f" ]; then
+              T=$(find "$A/src/main/assets/MFM_DATA" -name "$f" | head -1)
+              if [ -n "$T" ]; then cp "$GITHUB_WORKSPACE/dl/$f" "$T" && echo "заменён $f -> $T"; fi
+            fi
+          done
           # фон спальни (stage1b) короче сцены: дорисовываем пустые края, чтобы нигде не было чёрной полосы
           pip install -q pillow || true
           STAGES="$A/src/main/assets/MFM_DATA/images/stages" python3 - <<'PYFILL' || echo "фон не дорисован (не критично)"
@@ -1439,12 +1451,20 @@ jobs:
             signingConfigs { mfm { storeFile file(System.getenv('MFM_KEYSTORE')); storePassword 'mfmstore'; keyAlias 'mfm'; keyPassword 'mfmstore' } }
             buildTypes { debug { signingConfig signingConfigs.mfm } }
             compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+            sourceSets { main { assets.srcDirs = ['src/main/assets'] } }
             androidResources { noCompress '' }
             lint { abortOnError false }
           }
           G
+          # Собираем прямо из app/: здесь лежит src/main/assets/MFM_DATA.
+          # Не копируем проект во временную gp/, чтобы исключить потерю/неверный путь ресурсов.
+          ASSET_ROOT="$A/src/main/assets/MFM_DATA"
+          test -d "$ASSET_ROOT/images" || { echo "::error::Перед Gradle отсутствует $ASSET_ROOT/images"; exit 1; }
+          SRC_ASSET_COUNT="$(find "$ASSET_ROOT" -type f | wc -l | tr -d ' ')"
+          SRC_ASSET_MB="$(du -sm "$ASSET_ROOT" | awk '{print $1}')"
+          echo "Перед Gradle: MFM_DATA files=$SRC_ASSET_COUNT size=${SRC_ASSET_MB}MB"
+          [ "$SRC_ASSET_COUNT" -ge 100 ] && [ "$SRC_ASSET_MB" -ge 20 ] || { echo "::error::Полные игровые ресурсы отсутствуют перед Gradle"; exit 1; }
           cd "$A"
-          mkdir -p "$GITHUB_WORKSPACE/gp" && cp -r "$A"/. "$GITHUB_WORKSPACE/gp/" && cd "$GITHUB_WORKSPACE/gp"
           printf "pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\ndependencyResolutionManagement { repositories { google(); mavenCentral() } }\nrootProject.name = 'MFM'\n" > settings.gradle
           # на раннере стоит Gradle 9, а плагин Android 8.1 работает с Gradle 8.x: берём 8.4
           curl -fL -o "$GITHUB_WORKSPACE/g.zip" https://services.gradle.org/distributions/gradle-8.4-bin.zip
@@ -1452,6 +1472,21 @@ jobs:
           set -o pipefail
           "$GITHUB_WORKSPACE/gradle-dist/gradle-8.4/bin/gradle" --no-daemon assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
           cp build/outputs/apk/debug/*.apk "$GITHUB_WORKSPACE/MFM-debug.apk"
+          # Критическая проверка ГОТОВОГО APK: не отдаём снова APK размером 6 MB без ресурсов.
+          APK="$GITHUB_WORKSPACE/MFM-debug.apk" python3 - <<'PYAPK'
+          import os, zipfile
+          apk = os.environ['APK']
+          with zipfile.ZipFile(apk) as z:
+              entries = [i for i in z.infolist() if i.filename.startswith('assets/MFM_DATA/') and not i.is_dir()]
+              total = sum(i.file_size for i in entries)
+              image_entries = [i for i in entries if '/images/' in i.filename]
+          print('APK MFM_DATA files:', len(entries))
+          print('APK MFM_DATA uncompressed MB:', round(total / 1024.0 / 1024.0, 1))
+          print('APK image files:', len(image_entries))
+          if len(entries) < 100 or total < 20 * 1024 * 1024 or len(image_entries) < 50:
+              raise SystemExit('::error::В ГОТОВОМ APK нет полной MFM_DATA. APK не будет опубликован.')
+          PYAPK
+          ls -lh "$GITHUB_WORKSPACE/MFM-debug.apk"
 
       - uses: actions/upload-artifact@v4
         with: { name: MFM-apk, path: MFM-debug.apk }
