@@ -619,6 +619,21 @@ jobs:
           done
           python3 support/apply_mfm_widescreen.py "$P/Classes"
           python3 support/apply_mfm_edge_hud.py "$P/Classes"
+          # IMPORTANT: apply frontend changes BEFORE ndk-build; otherwise the APK compiles old C++.
+          python3 support/apply_mfm_frontend_edge_layout.py "$P/Classes"
+          grep -q 'MFM_ANDROID_FRONTEND_EDGE_MENU' "$P/Classes/MainMenuScene.cpp"
+          grep -q 'MFM_ANDROID_CHAPTER_FINGER_CAROUSEL' "$P/Classes/ChapterSelectScene.cpp"
+          grep -q 'MFM_ANDROID_CHAPTER_FINGER_CAROUSEL' "$P/Classes/ChapterSelectScene.h"
+          grep -q 'MFM_ANDROID_CHAPTER_BG_TILES' "$P/Classes/ChapterSelectScene.cpp"
+          grep -q 'MFM_ANDROID_MENU_BG_WIDEN_V2' "$P/Classes/MainMenuScene.cpp"
+          grep -q 'MFM_ANDROID_CENTER_SPLASH_ART' "$P/Classes/SplashScene.cpp"
+          grep -q 'MFM_ANDROID_CENTER_MINIGAME_INTRO' "$P/Classes/LoadingMiniGame.cpp"
+          grep -q 'MFM_ANDROID_CENTER_LOADING_SCENE' "$P/Classes/LoadingScene.cpp"
+          if grep -q 'mArrowNext = UIButton::create' "$P/Classes/ChapterSelectScene.cpp" || grep -q 'mArrowPrev = UIButton::create' "$P/Classes/ChapterSelectScene.cpp"; then
+            echo '::error::Chapter arrows were not removed; finger-follow carousel patch did not fully apply'
+            exit 1
+          fi
+          echo 'Widescreen frontend patch applied BEFORE C++ compilation.'
           cat > "$P/Classes/android/GameVideoPlayer_android.cpp" <<'GVPCPP'
           // Видео на Android: проигрывает MP4 штатным VideoView через JNI (Java: com.mfm.game.VideoHelper).
           #include "GameVideoPlayer.h"
@@ -1058,22 +1073,6 @@ jobs:
           mkdir -p "$A/src/main/assets"
           cp -a "$D" "$A/src/main/assets/MFM_DATA"
           echo "MFM_DATA validation: OK (original archive extracted)"
-          # Restore frontend widescreen layout after the full game assets are in place.
-          # This also reinstates the draggable chapter carousel and widescreen level cards.
-          MFM_DATA_DIR="$A/src/main/assets/MFM_DATA" python3 support/apply_mfm_frontend_edge_layout.py "$P/Classes"
-          grep -q 'MFM_ANDROID_FRONTEND_EDGE_MENU' "$P/Classes/MainMenuScene.cpp"
-          grep -q 'MFM_ANDROID_CHAPTER_FINGER_CAROUSEL' "$P/Classes/ChapterSelectScene.cpp"
-          grep -q 'MFM_ANDROID_CHAPTER_FINGER_CAROUSEL' "$P/Classes/ChapterSelectScene.h"
-          grep -q 'MFM_ANDROID_CHAPTER_BG_TILES' "$P/Classes/ChapterSelectScene.cpp"
-          grep -q 'MFM_ANDROID_MENU_BG_WIDEN_V2' "$P/Classes/MainMenuScene.cpp"
-          grep -q 'MFM_ANDROID_CENTER_SPLASH_ART' "$P/Classes/SplashScene.cpp"
-          grep -q 'MFM_ANDROID_CENTER_MINIGAME_INTRO' "$P/Classes/LoadingMiniGame.cpp"
-          grep -q 'MFM_ANDROID_CENTER_LOADING_SCENE' "$P/Classes/LoadingScene.cpp"
-          if grep -q 'mArrowNext = UIButton::create' "$P/Classes/ChapterSelectScene.cpp" || grep -q 'mArrowPrev = UIButton::create' "$P/Classes/ChapterSelectScene.cpp"; then
-            echo '::error::Chapter arrows were not removed; finger-follow carousel patch did not fully apply'
-            exit 1
-          fi
-          echo 'Widescreen frontend validation: 2x menu backdrop + edge buttons + finger-follow chapter drag + tiled chapter background + centered splash/minigame UI OK'
 
           # --- Android: таблицы настройки уровней и сопоставления iOS-сцен
           # Исходники хранятся в android-data/, а в APK попадают в MFM_DATA/layouts/:
