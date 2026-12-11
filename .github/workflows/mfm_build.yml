@@ -957,8 +957,37 @@ jobs:
               src = re.sub(r'ccp\(\s*(-?\d+(?:\.\d+)?f?)\s*,', shift_ccp, src)
               write(name, src)
           
-          # 4) These three full-screen flashes are intentionally distinct from shop effects.
-          #    Fail the build if a later source-copy step replaces them with non-covering sprites.
+          # 4) Ensure the cover-to-visible-screen helpers exist in the exact source tree
+          #    that is compiled. Some Classes.zip revisions already contain them; others
+          #    contain the call sites only. Add a helper only when absent (idempotent).
+          helper_body = '''static void {helper}(CCSprite* sprite) {
+              if (!sprite) return;
+              CCSize visible = CCDirector::sharedDirector()->getVisibleSize();
+              CCPoint origin = CCDirector::sharedDirector()->getVisibleOrigin();
+              CCSize image = sprite->getContentSize();
+              if (image.width <= 0.0f || image.height <= 0.0f) return;
+              float scale = MAX(visible.width / image.width, visible.height / image.height);
+              sprite->setAnchorPoint(ccp(0.5f, 0.5f));
+              sprite->setPosition(ccp(origin.x + visible.width * 0.5f, origin.y + visible.height * 0.5f));
+              sprite->setScale(scale);
+          }
+          '''
+          helper_specs = [
+              ('EndScreen.cpp', 'MFM_FitEndScreenOverlay', 'USING_NS_CC;'),
+              ('HelloWorldSpecialAttack.cpp', 'MFM_FitFlashToVisibleScreen', 'using namespace hw;'),
+              ('HelloWorldFridge.cpp', 'MFM_FitFridgeFlashToVisibleScreen', 'using namespace hw;'),
+          ]
+          for filename, helper, anchor in helper_specs:
+              text = read(filename)
+              if ('static void ' + helper + '(') not in text:
+                  if anchor not in text:
+                      raise SystemExit(filename + ': cannot insert ' + helper + ' (namespace anchor missing)')
+                  insertion = anchor + '\n\n' + helper_body.format(helper=helper)
+                  text = text.replace(anchor, insertion, 1)
+                  write(filename, text)
+                  print(filename + ': installed missing full-screen flash helper ' + helper)
+
+          # Confirm each intended effect calls its matching helper.
           checks = {
               'EndScreen.cpp': ['MFM_FitEndScreenOverlay(mWhiteFill)', 'MFM_FitEndScreenOverlay(mBlackFill)'],
               'HelloWorldSpecialAttack.cpp': ['MFM_FitFlashToVisibleScreen(mSpecialAttackWhiteFlash)'],
@@ -968,7 +997,7 @@ jobs:
               text = read(filename)
               for needle in needles:
                   if needle not in text:
-                      raise SystemExit(filename + ': required full-screen flash helper missing: ' + needle)
+                      raise SystemExit(filename + ': expected full-screen flash call missing: ' + needle)
           
           print('Applied shop floor offset, edge-anchored Power-Ups shelf, centered tutorial, and verified EndScreen/Parental Attack/boss-entry full-screen flashes.')
           PYSHOPLAYOUT
