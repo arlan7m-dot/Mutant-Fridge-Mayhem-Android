@@ -806,6 +806,202 @@ jobs:
           grep -q 'MFM_SHOP_BG_COVER_V1' "$P/Classes/ShopOverlay.cpp"
           test -s "$P/Classes/MFMShopBackground.h"
           echo "Frontend + ShopScene + ShopOverlay patches are ready before ndk-build."
+          # Shop floor alignment, edge-anchored Power-Ups shelf, and tutorial centering.
+          # Applied AFTER developer source copies and shop Cover/Fill patch, BEFORE ndk-build.
+          cat > support/apply_shop_tutorial_layout.py <<'PYSHOPLAYOUT'
+          import os, re, sys
+          P = sys.argv[1]
+          
+          def read(name):
+              with open(os.path.join(P, name), encoding='utf-8', errors='replace') as f:
+                  return f.read()
+          
+          def write(name, data):
+              with open(os.path.join(P, name), 'w', encoding='utf-8', newline='') as f:
+                  f.write(data)
+          
+          # 1) Move only the shop background artwork down; character sprite coordinates stay untouched.
+          for name, cls in (('ShopScene.cpp', 'ShopScene'), ('ShopOverlay.cpp', 'ShopOverlay')):
+              src = read(name)
+              marker = 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40'
+              if marker not in src:
+                  anchor = 'void ' + cls + '::setupBackground()'
+                  if anchor not in src:
+                      raise SystemExit(name + ': setupBackground anchor missing')
+                  begin = src.index(anchor)
+                  end = src.find('\nvoid ' + cls + '::', begin + len(anchor))
+                  if end < 0:
+                      end = len(src)
+                  block = src[begin:end]
+                  add_child = re.search(r'addChild\(mBg,\s*-?\d+\s*\);', block)
+                  if add_child:
+                      insert_at = add_child.end()
+                      block = block[:insert_at] + ' mBg->setPositionY(mBg->getPositionY() - 40.0f);' + block[insert_at:]
+                  else:
+                      # Fallback for variants where the background is positioned but attached elsewhere.
+                      call = block.find('mBg->setPosition(')
+                      if call < 0:
+                          raise SystemExit(name + ': cannot locate shop background placement')
+                      depth = 0
+                      opened = False
+                      close = -1
+                      for i in range(block.find('(', call), len(block)):
+                          if block[i] == '(':
+                              depth += 1; opened = True
+                          elif block[i] == ')':
+                              depth -= 1
+                              if opened and depth == 0:
+                                  close = i + 1
+                                  break
+                      if close < 0:
+                          raise SystemExit(name + ': malformed mBg->setPosition call')
+                      if close < len(block) and block[close] == ';':
+                          close += 1
+                      block = block[:close] + ' mBg->setPositionY(mBg->getPositionY() - 40.0f);' + block[close:]
+                  src = src[:begin] + '// ' + marker + '\n' + block + src[end:]
+                  write(name, src)
+          
+          # 2) Edge-anchor the Power-Ups shelf and its toggle button, keeping the original slide easing.
+          for name in ('ShopScene.cpp', 'ShopOverlay.cpp'):
+              src = read(name)
+              helper = r'''
+          // MFM_SHOP_SHELF_EDGE_V2: calculate shelf/button positions from the actual visible left edge.
+          static float mfmShopShelfOpenX(CCSprite* shelf)
+          {
+              CCPoint origin = CCDirector::sharedDirector()->getVisibleOrigin();
+              if (!shelf) return origin.x + 68.0f;
+              return origin.x + shelf->getContentSize().width * shelf->getScaleX() * 0.5f;
+          }
+          static float mfmShopShelfClosedX(CCSprite* shelf)
+          {
+              CCPoint origin = CCDirector::sharedDirector()->getVisibleOrigin();
+              if (!shelf) return origin.x - 200.0f;
+              return origin.x - shelf->getContentSize().width * shelf->getScaleX() * 0.5f - 12.0f;
+          }
+          static float mfmShopPowerupButtonHalfWidth(UIButton* button)
+          {
+              if (!button || !button->getSprite()) return 35.0f;
+              CCSprite* sprite = button->getSprite();
+              return sprite->getContentSize().width * sprite->getScaleX() * 0.5f;
+          }
+          static float mfmShopPowerupButtonClosedX(UIButton* button)
+          {
+              return CCDirector::sharedDirector()->getVisibleOrigin().x + mfmShopPowerupButtonHalfWidth(button);
+          }
+          static float mfmShopPowerupButtonOpenX(UIButton* button)
+          {
+              return CCDirector::sharedDirector()->getVisibleOrigin().x - mfmShopPowerupButtonHalfWidth(button) - 12.0f;
+          }
+          '''
+              if 'MFM_SHOP_SHELF_EDGE_V2' not in src:
+                  match = re.search(r'USING_NS_CC;\s*', src)
+                  if not match:
+                      raise SystemExit(name + ': USING_NS_CC anchor missing')
+                  src = src[:match.end()] + helper + src[match.end():]
+          
+              src = src.replace('mPowerupBtn->setPosition(ccp(35, 360));',
+                                'mPowerupBtn->setPosition(ccp(mfmShopPowerupButtonClosedX(mPowerupBtn), 360));')
+              src = src.replace('mShelf->setPosition(ccp(-200, 350));',
+                                'mShelf->setPosition(ccp(mfmShopShelfClosedX(mShelf), 350));')
+          
+              old_formula = 'float shelfX = -200 + (68 - (-200)) * ease;'
+              new_formula = ('float shelfOpenX = mfmShopShelfOpenX(mShelf);\n'
+                             '    float shelfClosedX = mfmShopShelfClosedX(mShelf);\n'
+                             '    float shelfX = shelfClosedX + (shelfOpenX - shelfClosedX) * ease;')
+              src = src.replace(old_formula, new_formula)
+              src = src.replace('float iconDX = shelfX - 68.0f;', 'float iconDX = shelfX - mfmShopShelfOpenX(mShelf);')
+              src = src.replace('(mShelf->getPositionX() - 68.0f)', '(mShelf->getPositionX() - mfmShopShelfOpenX(mShelf))')
+          
+              # Both shop classes animate the toggle from visible-at-edge to hidden off-screen.
+              src = src.replace('float btnX = 35 + (-100 - 35) * ease;',
+                                'float btnClosedX = mfmShopPowerupButtonClosedX(mPowerupBtn);\n'
+                                '        float btnOpenX = mfmShopPowerupButtonOpenX(mPowerupBtn);\n'
+                                '        float btnX = btnClosedX + (btnOpenX - btnClosedX) * ease;')
+          
+              # ShopOverlay's separate intro entrance animation.
+              src = src.replace('float targetX = 35.0f;', 'float targetX = mfmShopPowerupButtonClosedX(mPowerupBtn);')
+              src = src.replace('mPowerupBtn->setPositionX(-200.0f);', 'mPowerupBtn->setPositionX(mfmShopPowerupButtonOpenX(mPowerupBtn));')
+              src = src.replace('float targetShelfX = 68.0f;', 'float targetShelfX = mfmShopShelfOpenX(mShelf);')
+              src = src.replace('mShelf->setPositionX(-200.0f);', 'mShelf->setPositionX(mfmShopShelfClosedX(mShelf));')
+          
+              if old_formula in src:
+                  raise SystemExit(name + ': old fixed shelf animation formula remains')
+              if 'mShelf->getPositionX() - 68.0f' in src or 'shelfX - 68.0f' in src:
+                  raise SystemExit(name + ': stale fixed shelf offset remains')
+              if 'MFM_SHOP_SHELF_EDGE_V2' not in src:
+                  raise SystemExit(name + ': shelf helper was not installed')
+              write(name, src)
+          
+          # 3) Center tutorial overlays on wider viewports. Only absolute tutorial positions are shifted;
+          #    CCMoveBy vectors and relative offsets remain unchanged.
+          name = 'HelloWorldTutorial.cpp'
+          src = read(name)
+          if 'MFM_TUTORIAL_CENTER_WIDE_V2' not in src:
+              anchor = 'static const float kTutOffscreenBelow = -200.0f;'
+              helper = '''static const float kTutOffscreenBelow = -200.0f;\n\n// MFM_TUTORIAL_CENTER_WIDE_V2: center the 1280-wide tutorial composition on tablets/wide phones.\nstatic float mfmTutX(float x)\n{\n    CCSize visible = CCDirector::sharedDirector()->getVisibleSize();\n    CCPoint origin = CCDirector::sharedDirector()->getVisibleOrigin();\n    return x + origin.x + MAX(0.0f, (visible.width - 1280.0f) * 0.5f);\n}\n'''
+              if anchor not in src:
+                  raise SystemExit(name + ': tutorial helper anchor missing')
+              src = src.replace(anchor, helper, 1)
+              src = src.replace('sp->setPosition(ccp(x, y));', 'sp->setPosition(ccp(mfmTutX(x), y));', 1)
+          
+              # Protect relative CCMoveBy vectors from the absolute-position rewrite.
+              moveby_spans = []
+              for m in re.finditer(r'CCMoveBy::create\s*\([^,]+,\s*ccp\([^)]*\)\s*\)', src):
+                  moveby_spans.append((m.start(), m.end()))
+              def shift_ccp(match):
+                  if any(a <= match.start() < b for a, b in moveby_spans):
+                      return match.group(0)
+                  x = match.group(1)
+                  return 'ccp(mfmTutX(' + x + '),' 
+              src = re.sub(r'ccp\(\s*(-?\d+(?:\.\d+)?f?)\s*,', shift_ccp, src)
+              write(name, src)
+          
+          # 4) These three full-screen flashes are intentionally distinct from shop effects.
+          #    Fail the build if a later source-copy step replaces them with non-covering sprites.
+          checks = {
+              'EndScreen.cpp': ['MFM_FitEndScreenOverlay(mWhiteFill)', 'MFM_FitEndScreenOverlay(mBlackFill)'],
+              'HelloWorldSpecialAttack.cpp': ['MFM_FitFlashToVisibleScreen(mSpecialAttackWhiteFlash)'],
+              'HelloWorldFridge.cpp': ['MFM_FitFridgeFlashToVisibleScreen(mFridgeFlashOverlay)'],
+          }
+          for filename, needles in checks.items():
+              text = read(filename)
+              for needle in needles:
+                  if needle not in text:
+                      raise SystemExit(filename + ': required full-screen flash helper missing: ' + needle)
+          
+          print('Applied shop floor offset, edge-anchored Power-Ups shelf, centered tutorial, and verified EndScreen/Parental Attack/boss-entry full-screen flashes.')
+          PYSHOPLAYOUT
+          python3 support/apply_shop_tutorial_layout.py "$P/Classes"
+          grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
+          grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
+          grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopScene.cpp"
+          grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopOverlay.cpp"
+          grep -q 'MFM_TUTORIAL_CENTER_WIDE_V2' "$P/Classes/HelloWorldTutorial.cpp"
+          grep -q 'MFM_FitEndScreenOverlay(mWhiteFill)' "$P/Classes/EndScreen.cpp"
+          grep -q 'MFM_FitFlashToVisibleScreen(mSpecialAttackWhiteFlash)' "$P/Classes/HelloWorldSpecialAttack.cpp"
+          grep -q 'MFM_FitFridgeFlashToVisibleScreen(mFridgeFlashOverlay)' "$P/Classes/HelloWorldFridge.cpp"
+          echo "Shop floor + edge shelf + centered tutorial patches applied before ndk-build."
+
+      - name: Проверить баннер ачивок, widescreen-композиции и полноэкранные вспышки ДО компиляции
+        run: |
+          set -euo pipefail
+          P="$COCOS/projects/MFM/Classes"
+          # Эти исходники берутся из актуального Classes.zip / support-архива.
+          # Не заменяем механику: проверяем, что responsive helpers реально присутствуют
+          # в исходниках, которые попадут в APK.
+          test -s "$P/AchievementPopup.cpp"
+          test -s "$P/EndScreen.cpp"
+          test -s "$P/HelloWorldSpecialAttack.cpp"
+          test -s "$P/HelloWorldFridge.cpp"
+          test -s "$P/HelloWorldTutorial.cpp"
+          grep -q 'MFM_AchievementBannerOffsetX' "$P/AchievementPopup.cpp"
+          grep -q 'mContentRoot->setScale(fitScale)' "$P/EndScreen.cpp"
+          grep -q 'MFM_FitEndScreenOverlay(mWhiteFill)' "$P/EndScreen.cpp"
+          grep -q 'MFM_FitEndScreenOverlay(mBlackFill)' "$P/EndScreen.cpp"
+          grep -q 'MFM_FitFlashToVisibleScreen(mSpecialAttackWhiteFlash)' "$P/HelloWorldSpecialAttack.cpp"
+          grep -q 'MFM_FitFridgeFlashToVisibleScreen(mFridgeFlashOverlay)' "$P/HelloWorldFridge.cpp"
+          grep -q 'MFM_FitFridgeFlashToVisibleScreen(mFridgeDeathScreenWhite)' "$P/HelloWorldFridge.cpp"
+          echo "OK: centered achievement banner + centered EndScreen + full-screen EndScreen/Parental Attack/boss-entry/boss-death flashes."
 
       - name: Компиляция C++ (ndk-build)
         run: |
