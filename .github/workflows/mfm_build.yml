@@ -614,7 +614,7 @@ jobs:
           # Restore widescreen scene/UI and touch-coordinate fixes from the backup support bundle.
           # The frontend script restores the main-menu edge layout, chapter background tiles,
           # level-card spacing and finger-following chapter carousel.
-          for f in MainMenuScene.cpp ChapterSelectScene.cpp ChapterSelectScene.h ShopScene.cpp HelloWorldHud.cpp SwitchWheel.cpp; do
+          for f in MainMenuScene.cpp ChapterSelectScene.cpp ChapterSelectScene.h ShopScene.cpp HelloWorldHud.cpp SwitchWheel.cpp LoadingScene.cpp LoadingMiniGame.cpp SplashScene.cpp; do
             test -s "$P/Classes/$f" || { echo "::error::Для widescreen-патча отсутствует $P/Classes/$f"; exit 1; }
           done
           python3 support/apply_mfm_widescreen.py "$P/Classes"
@@ -1065,7 +1065,15 @@ jobs:
           grep -q 'MFM_ANDROID_CHAPTER_FINGER_CAROUSEL' "$P/Classes/ChapterSelectScene.cpp"
           grep -q 'MFM_ANDROID_CHAPTER_FINGER_CAROUSEL' "$P/Classes/ChapterSelectScene.h"
           grep -q 'MFM_ANDROID_CHAPTER_BG_TILES' "$P/Classes/ChapterSelectScene.cpp"
-          echo 'Widescreen frontend validation: menu + draggable chapter carousel + level layout OK'
+          grep -q 'MFM_ANDROID_MENU_BG_WIDEN_V2' "$P/Classes/MainMenuScene.cpp"
+          grep -q 'MFM_ANDROID_CENTER_SPLASH_ART' "$P/Classes/SplashScene.cpp"
+          grep -q 'MFM_ANDROID_CENTER_MINIGAME_INTRO' "$P/Classes/LoadingMiniGame.cpp"
+          grep -q 'MFM_ANDROID_CENTER_LOADING_SCENE' "$P/Classes/LoadingScene.cpp"
+          if grep -q 'mArrowNext = UIButton::create' "$P/Classes/ChapterSelectScene.cpp" || grep -q 'mArrowPrev = UIButton::create' "$P/Classes/ChapterSelectScene.cpp"; then
+            echo '::error::Chapter arrows were not removed; finger-follow carousel patch did not fully apply'
+            exit 1
+          fi
+          echo 'Widescreen frontend validation: 2x menu backdrop + edge buttons + finger-follow chapter drag + tiled chapter background + centered splash/minigame UI OK'
 
           # --- Android: таблицы настройки уровней и сопоставления iOS-сцен
           # Исходники хранятся в android-data/, а в APK попадают в MFM_DATA/layouts/:
