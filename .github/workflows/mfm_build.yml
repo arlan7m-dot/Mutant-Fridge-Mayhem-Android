@@ -1473,18 +1473,23 @@ jobs:
           "$GITHUB_WORKSPACE/gradle-dist/gradle-8.4/bin/gradle" --no-daemon assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
           cp build/outputs/apk/debug/*.apk "$GITHUB_WORKSPACE/MFM-debug.apk"
           # Критическая проверка ГОТОВОГО APK: не отдаём снова APK размером 6 MB без ресурсов.
-          APK="$GITHUB_WORKSPACE/MFM-debug.apk" python3 - <<'PYAPK'
+          SRC_ASSET_BYTES="$(find "$ASSET_ROOT" -type f -printf '%s\n' | awk '{s+=$1} END {printf "%.0f\n", s}')"
+          APK="$GITHUB_WORKSPACE/MFM-debug.apk" EXPECTED_FILES="$SRC_ASSET_COUNT" EXPECTED_BYTES="$SRC_ASSET_BYTES" python3 - <<'PYAPK'
           import os, zipfile
           apk = os.environ['APK']
+          expected_files = int(os.environ['EXPECTED_FILES'])
+          expected_bytes = int(os.environ['EXPECTED_BYTES'])
           with zipfile.ZipFile(apk) as z:
               entries = [i for i in z.infolist() if i.filename.startswith('assets/MFM_DATA/') and not i.is_dir()]
               total = sum(i.file_size for i in entries)
               image_entries = [i for i in entries if '/images/' in i.filename]
-          print('APK MFM_DATA files:', len(entries))
+          actual_files = len(entries)
+          print('APK MFM_DATA files:', actual_files, '(source:', expected_files, ')')
           print('APK MFM_DATA uncompressed MB:', round(total / 1024.0 / 1024.0, 1))
-          print('APK image files:', len(image_entries))
-          if len(entries) < 100 or total < 20 * 1024 * 1024 or len(image_entries) < 50:
-              raise SystemExit('::error::В ГОТОВОМ APK нет полной MFM_DATA. APK не будет опубликован.')
+          print('APK image files:', len(image_entries), '(informational; no arbitrary minimum)')
+          if actual_files != expected_files or total != expected_bytes or not image_entries:
+              raise SystemExit('::error::Содержимое MFM_DATA в APK не совпадает с исходными ресурсами. APK не будет опубликован.')
+          print('APK MFM_DATA validation: OK (file count and exact uncompressed byte size match source)')
           PYAPK
           ls -lh "$GITHUB_WORKSPACE/MFM-debug.apk"
 
