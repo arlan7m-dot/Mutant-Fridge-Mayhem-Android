@@ -31,9 +31,15 @@ jobs:
         run: |
           set -euo pipefail
           gh release download data --repo "$GITHUB_REPOSITORY" --dir dl
+          test -s dl/MFM_DATA.zip || { echo "::error::В релизе data отсутствует ПОЛНЫЙ архив MFM_DATA.zip"; exit 1; }
           test -s dl/mfm-widescreen-support.zip || { echo "::error::Добавь mfm-widescreen-support.zip в assets релиза data"; exit 1; }
           test -s dl/mfm-shop-background-patch.zip || { echo "::error::Добавь mfm-shop-background-patch.zip в assets релиза data"; exit 1; }
           test -s dl/mfm-developer-mechanics.zip || { echo "::error::Добавь ОБНОВЛЁННЫЙ mfm-developer-mechanics.zip в assets релиза data"; exit 1; }
+          test -s dl/mfm-game-sprites-update.zip || { echo "::error::Добавь mfm-game-sprites-update.zip (новый PNG+PLIST атлас) в assets релиза data"; exit 1; }
+          rm -rf updated-sprites && mkdir -p updated-sprites
+          unzip -oq dl/mfm-game-sprites-update.zip -d updated-sprites
+          test -s updated-sprites/mfm-game-sprites.png
+          test -s updated-sprites/mfm-game-sprites.plist
           rm -rf developer-mechanics
           mkdir -p developer-mechanics
           unzip -oq dl/mfm-developer-mechanics.zip -d developer-mechanics
@@ -1042,18 +1048,32 @@ jobs:
           }
           VHJAVA
           cp -r "$P/libs/." "$A/src/main/jniLibs/"
-          D=$(find "$GITHUB_WORKSPACE" -type d -name MFM_DATA -not -path "*/app/*" | head -1)
-          if [ -z "$D" ]; then unzip -q dl/MFM_DATA.zip -d dd; D=$(find dd -type d -name MFM_DATA | head -1); fi
-          cp -r "$D" "$A/src/main/assets/MFM_DATA"
+          # Всегда используем полный MFM_DATA.zip из Release data, а не случайную
+          # частичную папку MFM_DATA из checkout/других архивов.
+          rm -rf dd "$A/src/main/assets/MFM_DATA"
+          mkdir -p dd "$A/src/main/assets"
+          unzip -q dl/MFM_DATA.zip -d dd
+          D=$(find dd -type d -name MFM_DATA -print -quit)
+          if [ -z "$D" ]; then
+            echo "::error::В MFM_DATA.zip не найдена папка MFM_DATA"
+            exit 1
+          fi
+          test -d "$D/images" || { echo "::error::В полном MFM_DATA отсутствует images/"; exit 1; }
+          test -d "$D/sounds" || { echo "::error::В полном MFM_DATA отсутствует sounds/"; exit 1; }
+          cp -a "$D" "$A/src/main/assets/MFM_DATA"
+          echo "FULL MFM_DATA copied from Release archive:"
+          du -sh "$A/src/main/assets/MFM_DATA"
+          find "$A/src/main/assets/MFM_DATA" -type f | wc -l
           # Ресурсы нового набора механик разработчика: layout-файлы и обновлённый GUI atlas.
           mkdir -p "$A/src/main/assets/MFM_DATA/layouts" "$A/src/main/assets/MFM_DATA/images/GUI"
           cp developer-mechanics/layouts/character-tool-layout.plist "$A/src/main/assets/MFM_DATA/layouts/character-tool-layout.plist"
           cp developer-mechanics/layouts/spawn-system-layout.plist "$A/src/main/assets/MFM_DATA/layouts/spawn-system-layout.plist"
-          cp developer-mechanics/assets/MFM_DATA/images/GUI/mfm-game-sprites.png "$A/src/main/assets/MFM_DATA/images/GUI/mfm-game-sprites.png"
-          cp developer-mechanics/assets/MFM_DATA/images/GUI/mfm-game-sprites.plist "$A/src/main/assets/MFM_DATA/images/GUI/mfm-game-sprites.plist"
+          # Используем последнюю пару PNG+PLIST, загруженную отдельно пользователем.
+          cp updated-sprites/mfm-game-sprites.png "$A/src/main/assets/MFM_DATA/images/GUI/mfm-game-sprites.png"
+          cp updated-sprites/mfm-game-sprites.plist "$A/src/main/assets/MFM_DATA/images/GUI/mfm-game-sprites.plist"
           test -s "$A/src/main/assets/MFM_DATA/images/GUI/mfm-game-sprites.png"
           test -s "$A/src/main/assets/MFM_DATA/images/GUI/mfm-game-sprites.plist"
-          echo "Developer layouts + GUI sprite atlas installed in APK assets."
+          echo "Developer layouts + USER-UPLOADED GUI sprite atlas (PNG+PLIST) installed in APK assets."
           # Исходная картинка магазина без изменений; C++ загружает её как mfm-shop-bg.png.
           cp shop-background/assets/mfm-shop-bg.png "$A/src/main/assets/MFM_DATA/mfm-shop-bg.png"
           test -s "$A/src/main/assets/MFM_DATA/mfm-shop-bg.png"
