@@ -839,6 +839,20 @@ jobs:
                   'lerpf(1156, 1356, p)': 'lerpf(MFM_MenuRight(124), MFM_MenuRight(-100), p)',
               }
               for a,b in replacements.items(): s=s.replace(a,b)
+              # The preceding frontend patch may already have rewritten the literal
+              # coordinates. Normalize button placements by member name as well,
+              # so this step does not depend on the original numeric coordinates.
+              import re
+              def normalize_position(member, x_expr, y_expr):
+                  nonlocal_dummy = None
+                  pattern = re.compile(r'(' + re.escape(member) + r'->setPosition\s*\(\s*ccp\s*\()\s*[^,]+\s*,\s*[^)]+(\)\s*\)\s*;)')
+                  return pattern.subn(lambda m: m.group(1) + x_expr + ', ' + y_expr + m.group(2), s, count=1)
+              if 'MFM_MenuLeft(94)' not in s:
+                  s, n = normalize_position('mQuitBtn', 'MFM_MenuLeft(94)', 'MFM_MenuTop(56)')
+                  if n != 1: raise SystemExit('MainMenuScene.cpp: cannot normalize QUIT button position')
+              if 'MFM_MenuRight(94)' not in s:
+                  s, n = normalize_position('mStatsBtn', 'MFM_MenuRight(94)', 'MFM_MenuTop(56)')
+                  if n != 1: raise SystemExit('MainMenuScene.cpp: cannot normalize STATS button position')
               open(p,'w',encoding='utf-8',newline='').write(s)
               print('MainMenuScene.cpp: tablet-aware viewport anchors installed')
           else:
@@ -1917,22 +1931,4 @@ jobs:
             exit 1
           fi
           if [ -z "${MFM_KEYSTORE_BASE64:-}" ] && [ "$(gh repo view "$GITHUB_REPOSITORY" --json isPrivate -q .isPrivate 2>/dev/null)" = "false" ]; then
-            echo "::warning::Репозиторий публичный: mfm.keystore в релизе data доступен всем. Для защиты перенеси его в GitHub Actions Secret MFM_KEYSTORE_BASE64 и удали файл из публичного релиза."
-          fi
-          export MFM_KEYSTORE="$KS"
-          cat > "$A/build.gradle" <<'G'
-          plugins { id 'com.android.application' version '8.1.4' }
-          def mfmVer = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()   // растёт с каждой сборкой, чтобы обновление ставилось поверх
-          android {
-            namespace 'com.mfm.game'
-            compileSdk 34
-            defaultConfig { applicationId 'com.mfm.game'; minSdk 21; targetSdk 28; versionCode mfmVer; versionName "1.0.${mfmVer}"; ndk { abiFilters 'armeabi-v7a' } }
-            signingConfigs { mfm { storeFile file(System.getenv('MFM_KEYSTORE')); storePassword 'mfmstore'; keyAlias 'mfm'; keyPassword 'mfmstore' } }
-            buildTypes { debug { signingConfig signingConfigs.mfm } }
-            compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
-            androidResources { noCompress '' }
-            lint { abortOnError false }
-          }
-          G
-          cd "$A"
- 
+            echo "::warning::Репозиторий публичный: mfm.keystore в релизе data доступен всем. Для защит
