@@ -1057,7 +1057,10 @@ jobs:
       - name: Проверить баннер ачивок, widescreen-композиции и полноэкранные вспышки ДО компиляции
         run: |
           set -euo pipefail
-          P="$COCOS/projects/MFM/proj.android/Classes"
+          # Cocos2d-x Android.mk собирает исходники из ../../Classes, то есть MFM/Classes.
+          # Не используем несуществующий MFM/proj.android/Classes.
+          P="$COCOS/projects/MFM/Classes"
+          echo "Проверяем реальные исходники C++: $P"
           require_file() {
             if [ ! -s "$P/$1" ]; then
               echo "::error file=$P/$1::Не найден или пустой исходник $1"
