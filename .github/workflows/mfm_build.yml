@@ -1907,37 +1907,43 @@ jobs:
             </application>
           </manifest>
           XML
-          # иконка приложения: файл icon.png из релиза data (без него останется стандартная иконка)
-          if [ -f "$GITHUB_WORKSPACE/dl/icon.png" ]; then
-          pip install -q pillow || true
-          ICON="$GITHUB_WORKSPACE/dl/icon.png" RES="$A/src/main/res" python3 - <<'PYICON'
-          import os
-          from PIL import Image, ImageDraw, ImageFilter
-          src = Image.open(os.environ['ICON']).convert('RGBA')
-          res = os.environ['RES']
-          def mk(p): os.makedirs(p, exist_ok=True); return p
-          dens = {'mdpi': 1, 'hdpi': 1.5, 'xhdpi': 2, 'xxhdpi': 3, 'xxxhdpi': 4}
-          for name, f in dens.items():
-              d = mk('%s/mipmap-%s' % (res, name))
-              s = int(48 * f)
-              ic = src.resize((s, s), Image.LANCZOS)
-              m = Image.new('L', (s * 4, s * 4), 0); ImageDraw.Draw(m).rounded_rectangle((0, 0, s * 4 - 1, s * 4 - 1), radius=int(s * 4 * 0.2), fill=255)
-              m = m.resize((s, s), Image.LANCZOS)
-              out = Image.new('RGBA', (s, s), (0, 0, 0, 0)); out.paste(ic, (0, 0), m); out.save(d + '/ic_launcher.png')
-              rm = Image.new('L', (s * 4, s * 4), 0); ImageDraw.Draw(rm).ellipse((0, 0, s * 4 - 1, s * 4 - 1), fill=255); rm = rm.resize((s, s), Image.LANCZOS)
-              r = Image.new('RGBA', (s, s), (0, 0, 0, 0)); r.paste(ic, (0, 0), rm); r.save(d + '/ic_launcher_round.png')
-              S = int(108 * f)   # адаптивная иконка: холст 108dp, видимая зона ~72dp
-              bg = src.resize((S, S), Image.LANCZOS).filter(ImageFilter.GaussianBlur(S * 0.06)); bg.save(d + '/ic_launcher_background.png')
-              # передний план: ВСЯ картинка целиком в безопасной зоне (66dp из 108dp), углы скруглены как у оригинала
-              a = int(S * 0.60)
-              art = src.resize((a, a), Image.LANCZOS)
-              am = Image.new('L', (a * 4, a * 4), 0); ImageDraw.Draw(am).rounded_rectangle((0, 0, a * 4 - 1, a * 4 - 1), radius=int(a * 4 * 0.22), fill=255)
-              am = am.resize((a, a), Image.LANCZOS)
-              fg = Image.new('RGBA', (S, S), (0, 0, 0, 0)); fg.paste(art, ((S - a) // 2, (S - a) // 2), am); fg.save(d + '/ic_launcher_foreground.png')
-          v26 = mk(res + '/mipmap-anydpi-v26')
-          xml = '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@mipmap/ic_launcher_background"/>\n    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n</adaptive-icon>\n'
-          open(v26 + '/ic_launcher.xml', 'w').write(xml); open(v26 + '/ic_launcher_round.xml', 'w').write(xml)
-          print('иконки сгенерированы')
-          PYICON
-          sed -i 's#<application #<application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" #' "$A/src/main/AndroidManifest.xml"
-          else echo "icon.png не
+          # Иконка из релиза не обязательна: оставляем стандартную Android-иконку.
+          # Один и тот же ключ обязателен для обновления APK поверх установленной версии.
+          # Сначала используем ключ из GitHub Actions Secret (если он настроен), иначе —
+          # постоянный файл mfm.keystore из релиза data.
+          KS="$GITHUB_WORKSPACE/dl/mfm.keystore"
+          if [ -n "${MFM_KEYSTORE_BASE64:-}" ]; then
+            echo "$MFM_KEYSTORE_BASE64" | base64 --decode > "$KS"
+          elif [ ! -f "$KS" ]; then
+            echo "Ключ подписи отсутствует: создаю его впервые и сохраняю в релиз data"
+            keytool -genkeypair -keystore "$KS" -alias mfm -keyalg RSA -keysize 2048 -validity 36500 -storepass mfmstore -keypass mfmstore -dname "CN=Mutant Fridge, O=MFM, C=XX"
+            if ! gh release upload data "$KS" --repo "$GITHUB_REPOSITORY" --clobber; then
+              echo "::error::Не удалось сохранить постоянный ключ подписи. Сборка остановлена, чтобы не выпустить APK с временным ключом."
+              exit 1
+            fi
+          fi
+          if ! keytool -list -keystore "$KS" -storepass mfmstore -alias mfm >/dev/null 2>&1; then
+            echo "::error::Ключ подписи отсутствует, повреждён или не соответствует alias/password mfm. Нельзя выпускать APK с новым случайным ключом."
+            exit 1
+          fi
+          if [ -z "${MFM_KEYSTORE_BASE64:-}" ] && [ "$(gh repo view "$GITHUB_REPOSITORY" --json isPrivate -q .isPrivate 2>/dev/null)" = "false" ]; then
+            echo "::warning::Репозиторий публичный: mfm.keystore в релизе data доступен всем. Для защиты перенеси его в GitHub Actions Secret MFM_KEYSTORE_BASE64 и удали файл из публичного релиза."
+          fi
+          export MFM_KEYSTORE="$KS"
+          cat > "$A/build.gradle" <<'G'
+          plugins { id 'com.android.application' version '8.1.4' }
+          def mfmVer = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()   // растёт с каждой сборкой, чтобы обновление ставилось поверх
+          android {
+            namespace 'com.mfm.game'
+            compileSdk 34
+            defaultConfig { applicationId 'com.mfm.game'; minSdk 21; targetSdk 28; versionCode mfmVer; versionName "1.0.${mfmVer}"; ndk { abiFilters 'armeabi-v7a' } }
+            signingConfigs { mfm { storeFile file(System.getenv('MFM_KEYSTORE')); storePassword 'mfmstore'; keyAlias 'mfm'; keyPassword 'mfmstore' } }
+            buildTypes { debug { signingConfig signingConfigs.mfm } }
+            compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+            androidResources { noCompress '' }
+            lint { abortOnError false }
+          }
+          G
+          cd "$A"
+          mkdir -p "$GITHUB_WORKSPACE/gp" && cp -r "$A"/. "$GITHUB_WORKSPACE/gp/" && cd "$GITHUB_WORKSPACE/gp"
+          printf "pluginManagement { repositor
