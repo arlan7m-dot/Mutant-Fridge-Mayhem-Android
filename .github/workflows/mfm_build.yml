@@ -1947,4 +1947,37 @@ jobs:
           cd "$A"
           mkdir -p "$GITHUB_WORKSPACE/gp" && cp -r "$A"/. "$GITHUB_WORKSPACE/gp/" && cd "$GITHUB_WORKSPACE/gp"
           cat > settings.gradle <<'SETTINGS'
+                    pluginManagement {
+            repositories {
+              google()
+              mavenCentral()
+              gradlePluginPortal()
+            }
+          }
+          dependencyResolutionManagement {
+            repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+            repositories {
+              google()
+              mavenCentral()
+            }
+          }
+          rootProject.name = 'MutantFridge'
+          SETTINGS
+          echo 'settings.gradle создан; запускаю Gradle 8.4'
+          cd "$GITHUB_WORKSPACE/gp"
+          curl -fL --retry 3 --retry-delay 2 --max-time 900 -o "$GITHUB_WORKSPACE/gradle-8.4-bin.zip" https://services.gradle.org/distributions/gradle-8.4-bin.zip
+          unzip -q -o "$GITHUB_WORKSPACE/gradle-8.4-bin.zip" -d "$GITHUB_WORKSPACE"
+          "$GITHUB_WORKSPACE/gradle-8.4/bin/gradle" --no-daemon --stacktrace assembleDebug
+          APK="$(find "$GITHUB_WORKSPACE/gp/build/outputs/apk/debug" -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          if [ -z "$APK" ]; then echo '::error::Gradle завершился без APK'; exit 1; fi
+          cp "$APK" "$GITHUB_WORKSPACE/MFM-Android-${GITHUB_RUN_NUMBER}.apk"
+          ls -lh "$GITHUB_WORKSPACE/MFM-Android-${GITHUB_RUN_NUMBER}.apk"
+
+      - name: Загрузить APK в Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MFM-Android-${{ github.run_number }}
+          path: MFM-Android-${{ github.run_number }}.apk
+          if-no-files-found: error
+          retention-days: 30
  
