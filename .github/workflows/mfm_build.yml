@@ -987,6 +987,24 @@ jobs:
                   write(filename, text)
                   print(filename + ': installed missing full-screen flash helper ' + helper)
 
+          # 4b) Some Classes.zip revisions contain the fill sprites but omit the
+          #     fitting calls. Install the calls at the actual sprite setup blocks.
+          #     This is deliberately separate from helper declaration/insertion.
+          end_screen = read('EndScreen.cpp')
+          def ensure_end_screen_call(member, call):
+              global end_screen
+              if call in end_screen:
+                  return
+              pattern = r'(if\s*\(\s*' + re.escape(member) + r'\s*\)\s*\{)'
+              replacement = r'\1\n        // MFM_ENDSCREEN_FULL_FLASH_CALL_V1\n        ' + call + ';'
+              end_screen, count = re.subn(pattern, replacement, end_screen, count=1)
+              if count != 1:
+                  raise SystemExit('EndScreen.cpp: cannot find setup block for ' + member)
+              print('EndScreen.cpp: installed full-screen fitting call for ' + member)
+          ensure_end_screen_call('mWhiteFill', 'MFM_FitEndScreenOverlay(mWhiteFill)')
+          ensure_end_screen_call('mBlackFill', 'MFM_FitEndScreenOverlay(mBlackFill)')
+          write('EndScreen.cpp', end_screen)
+
           # Confirm each intended effect calls its matching helper.
           checks = {
               'EndScreen.cpp': ['MFM_FitEndScreenOverlay(mWhiteFill)', 'MFM_FitEndScreenOverlay(mBlackFill)'],
