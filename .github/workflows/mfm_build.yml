@@ -798,6 +798,55 @@ jobs:
           P="$COCOS/projects/MFM"
           # Все изменения исходников применяются до ndk-build, не после него.
           python3 support/apply_mfm_frontend_edge_layout.py "$P/Classes"
+          # MFM_TABLET_MENU_VIEWPORT_V1: anchor menu controls to the real Cocos visible viewport.
+          python3 - "$P/Classes/MainMenuScene.cpp" <<'PYTABLET'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8').read()
+          marker = 'MFM_TABLET_MENU_VIEWPORT_V1'
+          if marker not in s:
+              helper = r"""
+          // MFM_TABLET_MENU_VIEWPORT_V1: responsive edge anchors for 16:9 phones and 16:10 tablets.
+          static float MFM_MenuLeft(float inset) {
+              return CCDirector::sharedDirector()->getVisibleOrigin().x + inset;
+          }
+          static float MFM_MenuRight(float inset) {
+              return CCDirector::sharedDirector()->getVisibleOrigin().x + CCDirector::sharedDirector()->getVisibleSize().width - inset;
+          }
+          static float MFM_MenuBottom(float inset) {
+              return CCDirector::sharedDirector()->getVisibleOrigin().y + inset;
+          }
+          static float MFM_MenuTop(float inset) {
+              return CCDirector::sharedDirector()->getVisibleOrigin().y + CCDirector::sharedDirector()->getVisibleSize().height - inset;
+          }
+          """
+              # insert after using namespace declarations, before first helper
+              anchor = 'using namespace CocosDenshion;'
+              if anchor not in s: raise SystemExit('MainMenuScene.cpp: cannot find helper insertion point')
+              s = s.replace(anchor, anchor + '\n' + helper, 1)
+              replacements = {
+                  'mMenuBtn->setPosition(ccp(-100, 73));': 'mMenuBtn->setPosition(ccp(MFM_MenuLeft(-100), MFM_MenuBottom(73)));',
+                  'mShopBtn->setPosition(ccp(1356, 73));': 'mShopBtn->setPosition(ccp(MFM_MenuRight(-100), MFM_MenuBottom(73)));',
+                  'mQuitBtn->setPosition(ccp(94, 664));': 'mQuitBtn->setPosition(ccp(MFM_MenuLeft(94), MFM_MenuTop(56)));',
+                  'mStatsBtn->setPosition(ccp(1186, 664));': 'mStatsBtn->setPosition(ccp(MFM_MenuRight(94), MFM_MenuTop(56)));',
+                  'mMenuBtn->setPositionX(-100);': 'mMenuBtn->setPositionX(MFM_MenuLeft(-100));',
+                  'mShopBtn->setPositionX(1356);': 'mShopBtn->setPositionX(MFM_MenuRight(-100));',
+                  'lerpf(-100, 132, p)': 'lerpf(MFM_MenuLeft(-100), MFM_MenuLeft(132), p)',
+                  'lerpf(1356, 1156, p)': 'lerpf(MFM_MenuRight(-100), MFM_MenuRight(124), p)',
+                  'mMenuBtn->setPositionX(132);': 'mMenuBtn->setPositionX(MFM_MenuLeft(132));',
+                  'mShopBtn->setPositionX(1156);': 'mShopBtn->setPositionX(MFM_MenuRight(124));',
+                  'lerpf(132, -100, p)': 'lerpf(MFM_MenuLeft(132), MFM_MenuLeft(-100), p)',
+                  'lerpf(1156, 1356, p)': 'lerpf(MFM_MenuRight(124), MFM_MenuRight(-100), p)',
+              }
+              for a,b in replacements.items(): s=s.replace(a,b)
+              open(p,'w',encoding='utf-8',newline='').write(s)
+              print('MainMenuScene.cpp: tablet-aware viewport anchors installed')
+          else:
+              print('MainMenuScene.cpp: tablet viewport anchors already installed')
+          # Verify actual dynamic anchors are present.
+          for token in ('MFM_MenuLeft(94)', 'MFM_MenuRight(94)', 'MFM_MenuTop(56)', 'MFM_MenuRight(124)'):
+              if token not in s: raise SystemExit('MainMenuScene.cpp: missing tablet anchor ' + token)
+          PYTABLET
           rm -rf shop-background
           mkdir -p shop-background
           unzip -oq dl/mfm-shop-background-patch.zip -d shop-background
@@ -820,39 +869,48 @@ jobs:
               with open(os.path.join(P, name), 'w', encoding='utf-8', newline='') as f:
                   f.write(data)
           
-          # 1) Align the shop background's actual floor plane with the characters' feet.
-          #    Do not shift every negative-Z child: that moved the floor AWAY from the feet.
-          header_path = os.path.join(P, "MFMShopBackground.h")
-          header = open(header_path, encoding="utf-8").read()
-          floor_helper = r'''
-          // MFM_SHOP_FLOOR_CONTACT_V2: align the photographed floor plane to the shop characters' feet.
-          static inline void mfmAlignShopBackgroundFloor(cocos2d::CCSprite* bg, float floorPixelYFromTop, float targetFloorY)
-          {
-              if (!bg) return;
-              const cocos2d::CCSize image = bg->getContentSize();
-              if (image.height <= 0.0f) return;
-              const float currentFloorY = bg->getPositionY() +
-                  (image.height * 0.5f - floorPixelYFromTop) * bg->getScaleY();
-              bg->setPositionY(bg->getPositionY() + targetFloorY - currentFloorY);
-          }
-          '''
-          if "MFM_SHOP_FLOOR_CONTACT_V2" not in header:
-              if "#endif" not in header:
-                  raise SystemExit("MFMShopBackground.h: #endif missing")
-              header = header.replace("#endif", floor_helper + "\n#endif", 1)
-              open(header_path, "w", encoding="utf-8", newline="").write(header)
-          for name in ("ShopScene.cpp", "ShopOverlay.cpp"):
+          # 1) Move only background-layer children down. The Cover/Fill patch may replace
+          #    the old mBg variable, so do not depend on mBg->setPosition/addChild syntax.
+          for name, cls in (("ShopScene.cpp", "ShopScene"), ("ShopOverlay.cpp", "ShopOverlay")):
               src = read(name)
-              marker = "MFM_SHOP_FLOOR_CONTACT_V2"
+              marker = "MFM_SHOP_FLOOR_ALIGNMENT_DROP_40"
               if marker not in src:
-                  pattern = re.compile(r"mBg\s*=\s*mfmCreateShopBackground\(this,\s*(?:true|false)\);")
-                  src, count = pattern.subn(lambda m: m.group(0) + "\n    mfmAlignShopBackgroundFloor(mBg, 520.0f, 150.0f); // " + marker, src, count=1)
-                  if count != 1:
-                      raise SystemExit(name + ": expected one mfmCreateShopBackground assignment for floor alignment; found " + str(count))
+                  anchor = "void " + cls + "::setupBackground()"
+                  if anchor not in src:
+                      raise SystemExit(name + ": setupBackground anchor missing")
+                  begin = src.index(anchor)
+                  brace = src.find("{", begin)
+                  if brace < 0:
+                      raise SystemExit(name + ": setupBackground body missing")
+                  depth = 0
+                  end_body = -1
+                  for i in range(brace, len(src)):
+                      if src[i] == "{":
+                          depth += 1
+                      elif src[i] == "}":
+                          depth -= 1
+                          if depth == 0:
+                              end_body = i
+                              break
+                  if end_body < 0:
+                      raise SystemExit(name + ": malformed setupBackground body")
+                  # setupBackground creates only the background layer. Shift its negative-z
+                  # child nodes, leaving all character sprites and their coordinates untouched.
+                  floor_shift = ("\n              // MFM_SHOP_FLOOR_ALIGNMENT_DROP_40: shift background art only; never move characters.\n"
+                      "              CCArray* mfmFloorChildren = this->getChildren();\n"
+                      "              if (mfmFloorChildren) {\n"
+                      "                  CCObject* mfmFloorObj = NULL;\n"
+                      "                  CCARRAY_FOREACH(mfmFloorChildren, mfmFloorObj) {\n"
+                      "                      CCNode* mfmFloorNode = (CCNode*)mfmFloorObj;\n"
+                      "                      if (mfmFloorNode && mfmFloorNode->getZOrder() < 0) {\n"
+                      "                          mfmFloorNode->setPositionY(mfmFloorNode->getPositionY() - 40.0f);\n"
+                      "                      }\n"
+                      "                  }\n"
+                      "              }\n          ")
+                  src = src[:end_body] + floor_shift + src[end_body:]
                   write(name, src)
-              src = read(name)
-              if marker not in src or "MFM_SHOP_FLOOR_ALIGNMENT_DROP_40" in src:
-                  raise SystemExit(name + ": shop floor contact alignment missing or obsolete -40px shift remains")
+              if marker not in read(name):
+                  raise SystemExit(name + ": background floor offset was not installed")
           # 2) Edge-anchor the Power-Ups shelf and its toggle button, keeping the original slide easing.
           for name in ('ShopScene.cpp', 'ShopOverlay.cpp'):
               src = read(name)
@@ -1137,20 +1195,18 @@ jobs:
                   if needle not in text:
                       raise SystemExit(filename + ': expected full-screen flash call missing: ' + needle)
           
-          print('Aligned the shop background floor to character feet; edge-anchored Power-Ups shelf; centered tutorial; verified full-screen flashes.')
+          print('Applied shop floor offset, edge-anchored Power-Ups shelf, centered tutorial, and verified EndScreen/Parental Attack/boss-entry/boss-death full-screen flashes.')
           PYSHOPLAYOUT
           python3 support/apply_shop_tutorial_layout.py "$P/Classes"
-          grep -q 'MFM_SHOP_FLOOR_CONTACT_V2' "$P/Classes/ShopScene.cpp"
-          grep -q 'MFM_SHOP_FLOOR_CONTACT_V2' "$P/Classes/ShopOverlay.cpp"
-          ! grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
-          ! grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
+          grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
+          grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopScene.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_TUTORIAL_CENTER_WIDE_V2' "$P/Classes/HelloWorldTutorial.cpp"
           grep -q 'MFM_FitEndScreenOverlay(mWhiteFill)' "$P/Classes/EndScreen.cpp"
           grep -q 'MFM_FitFlashToVisibleScreen(mSpecialAttackWhiteFlash)' "$P/Classes/HelloWorldSpecialAttack.cpp"
           grep -q 'MFM_FitFridgeFlashToVisibleScreen(mFridgeFlashOverlay)' "$P/Classes/HelloWorldFridge.cpp"
-          echo "Shop floor-to-feet alignment + edge shelf + centered tutorial patches applied before ndk-build."
+          echo "Shop floor + edge shelf + centered tutorial patches applied before ndk-build."
 
       - name: Проверить баннер ачивок, widescreen-композиции и полноэкранные вспышки ДО компиляции
         run: |
@@ -1751,6 +1807,32 @@ jobs:
               """
               s = s[:idx] + methods + '\n' + s[idx:]
 
+          # MFM_ANDROID_IMMERSIVE_STICKY_V1: hide Android navigation/status bars during gameplay.
+          if 'MFM_ANDROID_IMMERSIVE_STICKY_V1' not in s:
+              idx = s.rstrip().rfind('}')
+              if idx < 0: raise SystemExit('Не найдена закрывающая скобка класса MFM для immersive mode')
+              immersive = """
+              // MFM_ANDROID_IMMERSIVE_STICKY_V1
+              private void MFM_applyImmersiveMode() {
+                  if (android.os.Build.VERSION.SDK_INT >= 19) {
+                      final int flags = android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                          | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                          | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                          | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                          | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                          | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+                      getWindow().getDecorView().setSystemUiVisibility(flags);
+                  }
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) MFM_applyImmersiveMode();
+              }
+              """
+              s = s[:idx] + immersive + '\n' + s[idx:]
+
           # Добавляем openUrl только если метода ещё нет.
           if not re.search(r'\bopenUrl\s*\(', s):
               i = s.rstrip().rfind('}')
@@ -1767,7 +1849,7 @@ jobs:
 
           with open(p, 'w', encoding='utf-8') as f:
               f.write(s)
-          print('MFM.java подготовлен: системная громкость мультимедиа управляется через AudioManager')
+          print('MFM.java подготовлен: media volume keys + Android immersive sticky navigation hiding')
           PY
           cat > "$A/src/main/AndroidManifest.xml" <<'XML'
           <?xml version="1.0" encoding="utf-8"?>
@@ -1853,17 +1935,4 @@ jobs:
           }
           G
           cd "$A"
-          mkdir -p "$GITHUB_WORKSPACE/gp" && cp -r "$A"/. "$GITHUB_WORKSPACE/gp/" && cd "$GITHUB_WORKSPACE/gp"
-          printf "pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\ndependencyResolutionManagement { repositories { google(); mavenCentral() } }\nrootProject.name = 'MFM'\n" > settings.gradle
-          # на раннере стоит Gradle 9, а плагин Android 8.1 работает с Gradle 8.x: берём 8.4
-          curl -fL -o "$GITHUB_WORKSPACE/g.zip" https://services.gradle.org/distributions/gradle-8.4-bin.zip
-          unzip -q "$GITHUB_WORKSPACE/g.zip" -d "$GITHUB_WORKSPACE/gradle-dist"
-          set -o pipefail
-          "$GITHUB_WORKSPACE/gradle-dist/gradle-8.4/bin/gradle" --no-daemon assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
-          cp build/outputs/apk/debug/*.apk "$GITHUB_WORKSPACE/MFM-debug.apk"
-
-      - uses: actions/upload-artifact@v4
-        with: { name: MFM-apk, path: MFM-debug.apk }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: logs, path: "*.log" }
+ 
