@@ -847,12 +847,17 @@ jobs:
 
           def normalize_position(member, x_expr, y_expr):
               global s
-              pattern = re.compile(r'(' + re.escape(member) + r'->setPosition\s*\(\s*ccp\s*\()\s*[^,]+\s*,\s*[^)]+(\)\s*\);)')
-              s, n = pattern.subn(lambda m: m.group(1) + x_expr + ', ' + y_expr + m.group(2), s, count=1)
+              pattern = re.compile(r'(' + re.escape(member) + r'->setPosition\s*\(\s*ccp\s*\()[^;]*;')
+              s, n = pattern.subn(lambda m: m.group(1) + x_expr + ', ' + y_expr + '));', s, count=1)
               if n != 1:
                   raise SystemExit('MainMenuScene.cpp: cannot normalize ' + member + ' position')
           normalize_position('mQuitBtn', 'MFM_MenuLeft(94)', 'MFM_MenuTop(56)')
           normalize_position('mStatsBtn', 'MFM_MenuRight(94)', 'MFM_MenuTop(56)')
+
+          # Normalize every remaining literal SHOP endpoint, including variants with float suffixes.
+          s = re.sub(r'(mShopBtn->setPositionX\s*\(\s*)1156(?:\.0+)?f?(\s*\))', r'\1MFM_MenuRight(124)\2', s)
+          s = re.sub(r'(mShopBtn->setPositionX\s*\(\s*lerpf\s*\(\s*)1356(?:\.0+)?f?(\s*,\s*)1156(?:\.0+)?f?', r'\1MFM_MenuRight(-100)\2MFM_MenuRight(124)', s)
+          s = re.sub(r'(mShopBtn->setPositionX\s*\(\s*lerpf\s*\(\s*)1156(?:\.0+)?f?(\s*,\s*)1356(?:\.0+)?f?', r'\1MFM_MenuRight(124)\2MFM_MenuRight(-100)', s)
 
           open(p, 'w', encoding='utf-8', newline='').write(s)
           for token in ('MFM_MenuLeft(94)', 'MFM_MenuRight(94)', 'MFM_MenuTop(56)', 'MFM_MenuRight(124)'):
@@ -1929,10 +1934,4 @@ jobs:
             echo "::error::Ключ подписи отсутствует, повреждён или не соответствует alias/password mfm. Нельзя выпускать APK с новым случайным ключом."
             exit 1
           fi
-          if [ -z "${MFM_KEYSTORE_BASE64:-}" ] && [ "$(gh repo view "$GITHUB_REPOSITORY" --json isPrivate -q .isPrivate 2>/dev/null)" = "false" ]; then
-            echo "::warning::Репозиторий публичный: mfm.keystore в релизе data доступен всем. Для защиты перенеси его в GitHub Actions Secret MFM_KEYSTORE_BASE64 и удали файл из публичного релиза."
-          fi
-          export MFM_KEYSTORE="$KS"
-          cat > "$A/build.gradle" <<'G'
-          plugins { id 'com.android.application' version '8.1.4' }
-          def mfmVer = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger() 
+          if [ -z "${MFM_KEYSTORE_BASE64:-}" ] && [ "$(gh repo view "$GITHUB_REPOSIT
