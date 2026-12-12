@@ -987,6 +987,33 @@ jobs:
                   write(filename, text)
                   print(filename + ': installed missing full-screen flash helper ' + helper)
 
+          # 4a) Center the achievement banner against the visible viewport.
+          #     The banner artwork is authored in a 1280-wide coordinate space;
+          #     offset its root node rather than moving individual child sprites.
+          achievement = read('AchievementPopup.cpp')
+          achievement_helper = """static float MFM_AchievementBannerOffsetX() {
+              CCSize vs = CCDirector::sharedDirector()->getVisibleSize();
+              CCPoint vo = CCDirector::sharedDirector()->getVisibleOrigin();
+              return vo.x + (vs.width - 1280.0f) * 0.5f;
+          }"""
+          if 'MFM_AchievementBannerOffsetX()' not in achievement:
+              anchor = 'static const float LOOP_DURATION = 3.5f;'
+              if anchor not in achievement:
+                  raise SystemExit('AchievementPopup.cpp: cannot insert viewport-centering helper (constant anchor missing)')
+              achievement = achievement.replace(anchor, anchor + '\n\n' + achievement_helper, 1)
+              print('AchievementPopup.cpp: installed visible-viewport centering helper')
+          root_position = 'mPopup.root->setPosition(ccp(MFM_AchievementBannerOffsetX(), -SLIDE_Y));'
+          if root_position not in achievement:
+              achievement, changed = re.subn(
+                  r'mPopup\.root->setPosition\(\s*ccp\(\s*0(?:\.0f)?\s*,\s*-SLIDE_Y\s*\)\s*\);',
+                  root_position,
+                  achievement
+              )
+              if changed == 0:
+                  raise SystemExit('AchievementPopup.cpp: cannot find mPopup.root slide-position calls to center')
+              print('AchievementPopup.cpp: centered %d banner root position(s)' % changed)
+          write('AchievementPopup.cpp', achievement)
+
           # 4b) Some Classes.zip revisions contain the fill sprites but omit the
           #     fitting calls. Install the calls at the actual sprite setup blocks.
           #     This is deliberately separate from helper declaration/insertion.
@@ -1087,7 +1114,8 @@ jobs:
           for f in AchievementPopup.cpp EndScreen.cpp HelloWorldSpecialAttack.cpp HelloWorldFridge.cpp HelloWorldTutorial.cpp; do
             require_file "$f"
           done
-          require_text AchievementPopup.cpp 'MFM_AchievementBannerOffsetX' 'центрирование баннера ачивок'
+          require_text AchievementPopup.cpp 'MFM_AchievementBannerOffsetX()' 'функция центрирования баннера ачивок'
+          require_text AchievementPopup.cpp 'mPopup.root->setPosition(ccp(MFM_AchievementBannerOffsetX(), -SLIDE_Y))' 'применение центрирования к баннеру ачивок'
           require_text EndScreen.cpp 'mContentRoot->setScale(fitScale)' 'масштабирование композиции EndScreen под видимую область'
           require_text EndScreen.cpp 'MFM_FitEndScreenOverlay(mWhiteFill)' 'полноэкранная белая вспышка EndScreen'
           require_text EndScreen.cpp 'MFM_FitEndScreenOverlay(mBlackFill)' 'полноэкранная чёрная заливка EndScreen'
