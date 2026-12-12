@@ -1014,47 +1014,125 @@ jobs:
               print('AchievementPopup.cpp: centered %d banner root position(s)' % changed)
           write('AchievementPopup.cpp', achievement)
 
+
+          # 4c) Make the complete EndScreen composition responsive as one group.
+          #     The authored coordinates remain 1280x720; fills stay direct scene
+          #     children so their viewport-cover helpers remain independent.
+          end_header = read('EndScreen.h')
+          if 'mContentRoot' not in end_header:
+              header_anchor = '    // Sprites\n'
+              if header_anchor not in end_header:
+                  raise SystemExit('EndScreen.h: cannot add responsive composition root (Sprites anchor missing)')
+              end_header = end_header.replace(
+                  header_anchor,
+                  '    // Responsive root for the complete authored 1280x720 end-screen composition.\n'
+                  '    cocos2d::CCNode* mContentRoot;\n\n' + header_anchor, 1)
+              write('EndScreen.h', end_header)
+              print('EndScreen.h: added responsive composition root member')
+
+          end_screen = read('EndScreen.cpp')
+          composition_marker = 'MFM_ENDSCREEN_RESPONSIVE_COMPOSITION_V1'
+          if composition_marker not in end_screen:
+              setup_anchor = 'void EndScreen::setupSprites()\n{\n'
+              if setup_anchor not in end_screen:
+                  raise SystemExit('EndScreen.cpp: setupSprites anchor missing; cannot scale composition')
+              setup_code = """void EndScreen::setupSprites()
+          {
+              // MFM_ENDSCREEN_RESPONSIVE_COMPOSITION_V1
+              // Keep the authored 1280x720 layout intact and scale/center it as one unit.
+              CCSize visibleSize = CCDirector::sharedDirector()->getVisibleSize();
+              CCPoint visibleOrigin = CCDirector::sharedDirector()->getVisibleOrigin();
+              float fitScale = MIN(visibleSize.width / 1280.0f, visibleSize.height / 720.0f);
+              if (fitScale <= 0.0f) fitScale = 1.0f;
+              mContentRoot = CCNode::create();
+              if (!mContentRoot) return;
+              mContentRoot->setScale(fitScale);
+              mContentRoot->setPosition(ccp(
+                  visibleOrigin.x + (visibleSize.width - 1280.0f * fitScale) * 0.5f,
+                  visibleOrigin.y + (visibleSize.height - 720.0f * fitScale) * 0.5f
+              ));
+              addChild(mContentRoot, 0);
+          """
+              end_screen = end_screen.replace(setup_anchor, setup_code, 1)
+
+          # Put all authored composition elements under the scaled root.
+          # White/black fills intentionally remain direct children of EndScreen.
+          composition_children = {
+              'addChild(mBg, 0);': 'mContentRoot->addChild(mBg, 0);',
+              'addChild(mFamily, 1);': 'mContentRoot->addChild(mFamily, 1);',
+              'addChild(mFire1, 2);': 'mContentRoot->addChild(mFire1, 2);',
+              'addChild(mElmoreSaved, 14);': 'mContentRoot->addChild(mElmoreSaved, 14);',
+              'addChild(mThanks, 15);': 'mContentRoot->addChild(mThanks, 15);',
+              'addChild(mSmokeL, 5);': 'mContentRoot->addChild(mSmokeL, 5);',
+              'addChild(mSmokeR, 6);': 'mContentRoot->addChild(mSmokeR, 6);',
+              'addChild(mDrops[i].sprite, 7 + i);': 'mContentRoot->addChild(mDrops[i].sprite, 7 + i);',
+          }
+          for old, new in composition_children.items():
+              if new not in end_screen:
+                  if old not in end_screen:
+                      raise SystemExit('EndScreen.cpp: missing composition child insertion anchor: ' + old)
+                  end_screen = end_screen.replace(old, new, 1)
+          if 'mContentRoot->setScale(fitScale)' not in end_screen:
+              raise SystemExit('EndScreen.cpp: responsive composition root scale was not installed')
+          write('EndScreen.cpp', end_screen)
+          print('EndScreen.cpp: scaled and centered the complete composition under the visible viewport')
+
           # 4b) Some Classes.zip revisions contain the fill sprites but omit the
           #     fitting calls. Install the calls at the actual sprite setup blocks.
           #     This is deliberately separate from helper declaration/insertion.
           end_screen = read('EndScreen.cpp')
-          def ensure_end_screen_call(member, call):
-              global end_screen
-              if call in end_screen:
-                  return
-              pattern = r'(if\s*\(\s*' + re.escape(member) + r'\s*\)\s*\{)'
-              replacement = r'\1\n        // MFM_ENDSCREEN_FULL_FLASH_CALL_V1\n        ' + call + ';'
-              end_screen, count = re.subn(pattern, replacement, end_screen, count=1)
-              if count != 1:
-                  raise SystemExit('EndScreen.cpp: cannot find setup block for ' + member)
-              print('EndScreen.cpp: installed full-screen fitting call for ' + member)
-          ensure_end_screen_call('mWhiteFill', 'MFM_FitEndScreenOverlay(mWhiteFill)')
-          ensure_end_screen_call('mBlackFill', 'MFM_FitEndScreenOverlay(mBlackFill)')
+          def ensure_call_after(src, filename, call, statement):
+              # The fit helper must run AFTER authored position/scale setters,
+              # otherwise those setters overwrite the viewport-cover transform.
+              anchor = re.search(r'^[ \t]*' + re.escape(statement) + r'[ \t]*$', src, re.M)
+              if not anchor:
+                  raise SystemExit(filename + ': cannot find final transform anchor: ' + statement)
+              if call in src and src.find(call) > anchor.end():
+                  return src
+              src = re.sub(r'^[ \t]*' + re.escape(call) + r';[ \t]*\n?', '', src, flags=re.M)
+              anchor = re.search(r'^[ \t]*' + re.escape(statement) + r'[ \t]*$', src, re.M)
+              if not anchor:
+                  raise SystemExit(filename + ': cannot find final transform anchor: ' + statement)
+              return src[:anchor.end()] + '\n        ' + call + ';' + src[anchor.end():]
+
+          end_screen = ensure_call_after(end_screen, 'EndScreen.cpp',
+                                         'MFM_FitEndScreenOverlay(mWhiteFill)',
+                                         'mWhiteFill->setScale(20.0f);')
+          end_screen = ensure_call_after(end_screen, 'EndScreen.cpp',
+                                         'MFM_FitEndScreenOverlay(mBlackFill)',
+                                         'mBlackFill->setScale(40.0f);')
           write('EndScreen.cpp', end_screen)
+          print('EndScreen.cpp: positioned white/black viewport-fit calls after authored setters')
 
           # Other flash sources may also arrive without fitting calls. Insert each
           # call in the sprite's own setup block, not in its animation/action blocks.
-          def ensure_sprite_fit_call(filename, member, call, marker):
+          def ensure_sprite_fit_call(filename, member, call, marker, final_statement):
               src = read(filename)
-              if call in src:
+              anchor = re.search(r'^[ \t]*' + re.escape(final_statement) + r'[ \t]*$', src, re.M)
+              if not anchor:
+                  raise SystemExit(filename + ': cannot find final transform anchor for ' + member + ': ' + final_statement)
+              if call in src and src.find(call) > anchor.end():
                   return
-              pattern = r'(if\s*\(\s*' + re.escape(member) + r'\s*\)\s*\{)'
-              replacement = r'\1\n        // ' + marker + r'\n        ' + call + ';'
-              src, count = re.subn(pattern, replacement, src, count=1)
-              if count != 1:
-                  raise SystemExit(filename + ': cannot find setup block for ' + member)
+              src = re.sub(r'^[ \t]*' + re.escape(call) + r';[ \t]*\n?', '', src, flags=re.M)
+              anchor = re.search(r'^[ \t]*' + re.escape(final_statement) + r'[ \t]*$', src, re.M)
+              if not anchor:
+                  raise SystemExit(filename + ': cannot find final transform anchor for ' + member + ': ' + final_statement)
+              src = src[:anchor.end()] + '\n        // ' + marker + '\n        ' + call + ';' + src[anchor.end():]
               write(filename, src)
-              print(filename + ': installed full-screen fitting call for ' + member)
+              print(filename + ': installed viewport-fit call after final transform for ' + member)
 
           ensure_sprite_fit_call('HelloWorldSpecialAttack.cpp', 'mSpecialAttackWhiteFlash',
                                  'MFM_FitFlashToVisibleScreen(mSpecialAttackWhiteFlash)',
-                                 'MFM_PARENTAL_ATTACK_FULL_FLASH_CALL_V1')
+                                 'MFM_PARENTAL_ATTACK_FULL_FLASH_CALL_V1',
+                                 'mSpecialAttackWhiteFlash->setScale(20.0f);')
           ensure_sprite_fit_call('HelloWorldFridge.cpp', 'mFridgeFlashOverlay',
                                  'MFM_FitFridgeFlashToVisibleScreen(mFridgeFlashOverlay)',
-                                 'MFM_BOSS_ENTRY_FULL_FLASH_CALL_V1')
+                                 'MFM_BOSS_ENTRY_FULL_FLASH_CALL_V1',
+                                 'mFridgeFlashOverlay->setScale(100.0f);')
           ensure_sprite_fit_call('HelloWorldFridge.cpp', 'mFridgeDeathScreenWhite',
                                  'MFM_FitFridgeFlashToVisibleScreen(mFridgeDeathScreenWhite)',
-                                 'MFM_BOSS_DEATH_FULL_FLASH_CALL_V1')
+                                 'MFM_BOSS_DEATH_FULL_FLASH_CALL_V1',
+                                 'mFridgeDeathScreenWhite->setPosition(ccp(640, 360));')
 
           # Confirm each intended effect calls its matching helper.
           checks = {
