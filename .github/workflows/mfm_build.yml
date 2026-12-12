@@ -1057,24 +1057,41 @@ jobs:
       - name: Проверить баннер ачивок, widescreen-композиции и полноэкранные вспышки ДО компиляции
         run: |
           set -euo pipefail
-          # Проверяем именно Android Classes, которые использует ndk-build.
           P="$COCOS/projects/MFM/proj.android/Classes"
-          # Эти исходники берутся из актуального Classes.zip / support-архива.
-          # Не заменяем механику: проверяем, что responsive helpers реально присутствуют
-          # в исходниках, которые попадут в APK.
-          test -s "$P/AchievementPopup.cpp"
-          test -s "$P/EndScreen.cpp"
-          test -s "$P/HelloWorldSpecialAttack.cpp"
-          test -s "$P/HelloWorldFridge.cpp"
-          test -s "$P/HelloWorldTutorial.cpp"
-          grep -q 'MFM_AchievementBannerOffsetX' "$P/AchievementPopup.cpp"
-          grep -q 'mContentRoot->setScale(fitScale)' "$P/EndScreen.cpp"
-          grep -q 'MFM_FitEndScreenOverlay(mWhiteFill)' "$P/EndScreen.cpp"
-          grep -q 'MFM_FitEndScreenOverlay(mBlackFill)' "$P/EndScreen.cpp"
-          grep -q 'MFM_FitFlashToVisibleScreen(mSpecialAttackWhiteFlash)' "$P/HelloWorldSpecialAttack.cpp"
-          grep -q 'MFM_FitFridgeFlashToVisibleScreen(mFridgeFlashOverlay)' "$P/HelloWorldFridge.cpp"
-          grep -q 'MFM_FitFridgeFlashToVisibleScreen(mFridgeDeathScreenWhite)' "$P/HelloWorldFridge.cpp"
-          echo "OK: centered achievement banner + centered EndScreen + full-screen EndScreen/Parental Attack/boss-entry/boss-death flashes."
+          require_file() {
+            if [ ! -s "$P/$1" ]; then
+              echo "::error file=$P/$1::Не найден или пустой исходник $1"
+              exit 1
+            fi
+            echo "OK file: $1"
+          }
+          require_text() {
+            local file="$1" needle="$2" description="$3"
+            if ! grep -Fq -- "$needle" "$P/$file"; then
+              echo "::error file=$P/$file::Не пройдена проверка: $description"
+              echo "Ожидался фрагмент: $needle"
+              echo "Контекст файла (первые совпадения по ключевым словам):"
+              case "$file" in
+                AchievementPopup.cpp) grep -n -E 'Achievement|setPosition|visible|Offset' "$P/$file" | head -40 || true ;;
+                EndScreen.cpp) grep -n -E 'mContentRoot|fitScale|MFM_Fit|mWhiteFill|mBlackFill' "$P/$file" | head -60 || true ;;
+                HelloWorldSpecialAttack.cpp) grep -n -E 'mSpecialAttackWhiteFlash|MFM_Fit' "$P/$file" | head -40 || true ;;
+                HelloWorldFridge.cpp) grep -n -E 'mFridgeFlashOverlay|mFridgeDeathScreenWhite|MFM_Fit' "$P/$file" | head -60 || true ;;
+              esac
+              exit 1
+            fi
+            echo "OK check: $description"
+          }
+          for f in AchievementPopup.cpp EndScreen.cpp HelloWorldSpecialAttack.cpp HelloWorldFridge.cpp HelloWorldTutorial.cpp; do
+            require_file "$f"
+          done
+          require_text AchievementPopup.cpp 'MFM_AchievementBannerOffsetX' 'центрирование баннера ачивок'
+          require_text EndScreen.cpp 'mContentRoot->setScale(fitScale)' 'масштабирование композиции EndScreen под видимую область'
+          require_text EndScreen.cpp 'MFM_FitEndScreenOverlay(mWhiteFill)' 'полноэкранная белая вспышка EndScreen'
+          require_text EndScreen.cpp 'MFM_FitEndScreenOverlay(mBlackFill)' 'полноэкранная чёрная заливка EndScreen'
+          require_text HelloWorldSpecialAttack.cpp 'MFM_FitFlashToVisibleScreen(mSpecialAttackWhiteFlash)' 'полноэкранная вспышка Parental Attack'
+          require_text HelloWorldFridge.cpp 'MFM_FitFridgeFlashToVisibleScreen(mFridgeFlashOverlay)' 'вспышка появления босса'
+          require_text HelloWorldFridge.cpp 'MFM_FitFridgeFlashToVisibleScreen(mFridgeDeathScreenWhite)' 'вспышка смерти босса'
+          echo "OK: achievement banner, widescreen EndScreen composition, and all full-screen flashes verified before ndk-build."
 
       - name: Компиляция C++ (ndk-build)
         run: |
