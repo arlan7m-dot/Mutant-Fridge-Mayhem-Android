@@ -1801,39 +1801,19 @@ jobs:
               icon.save(str(target / "ic_launcher.png"), format="PNG", optimize=True)
           print("MFM_LAUNCHER_ICON_RESTORE_V1: original icon installed")
           PYICON
-                    # Один и тот же ключ обязателен для обновления APK поверх установленной версии.
+          # Один и тот же ключ обязателен для обновления APK поверх установленной версии.
           # Сначала используем ключ из GitHub Actions Secret (если он настроен), иначе —
           # постоянный файл mfm.keystore из релиза data.
           KS="$GITHUB_WORKSPACE/dl/mfm.keystore"
-
           if [ -n "${MFM_KEYSTORE_BASE64:-}" ]; then
             echo "$MFM_KEYSTORE_BASE64" | base64 --decode > "$KS"
           elif [ ! -f "$KS" ]; then
             echo "Ключ подписи отсутствует: создаю его впервые и сохраняю в релиз data"
-            keytool -genkeypair \
-              -keystore "$KS" \
-              -alias mfm \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 36500 \
-              -storepass mfmstore \
-              -keypass mfmstore \
-              -dname "CN=Mutant Fridge, O=MFM, C=XX"
-
+            keytool -genkeypair -keystore "$KS" -alias mfm -keyalg RSA -keysize 2048 -validity 36500 -storepass mfmstore -keypass mfmstore -dname "CN=Mutant Fridge, O=MFM, C=XX"
             if ! gh release upload data "$KS" --repo "$GITHUB_REPOSITORY" --clobber; then
               echo "::error::Не удалось сохранить постоянный ключ подписи. Сборка остановлена, чтобы не выпустить APK с временным ключом."
               exit 1
             fi
           fi
-
           if ! keytool -list -keystore "$KS" -storepass mfmstore -alias mfm >/dev/null 2>&1; then
-            echo "::error::Ключ подписи отсутствует, повреждён или не соответствует alias/password mfm. Нельзя выпускать APK с другим ключом, иначе обновление поверх установленной версии не получится."
-            exit 1
-          fi
-      - name: Загрузить APK в Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: Mutant-Fridge-Android-APK
-          path: app/build/outputs/apk/**/*.apk
-          if-no-files-found: error
-          retention-days: 14
+            echo "::error::Ключ подписи отсутствует, повреждён или не соответствует alias/password mfm. Нельзя вып
