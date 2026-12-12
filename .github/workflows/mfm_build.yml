@@ -1005,11 +1005,35 @@ jobs:
           ensure_end_screen_call('mBlackFill', 'MFM_FitEndScreenOverlay(mBlackFill)')
           write('EndScreen.cpp', end_screen)
 
+          # Other flash sources may also arrive without fitting calls. Insert each
+          # call in the sprite's own setup block, not in its animation/action blocks.
+          def ensure_sprite_fit_call(filename, member, call, marker):
+              src = read(filename)
+              if call in src:
+                  return
+              pattern = r'(if\s*\(\s*' + re.escape(member) + r'\s*\)\s*\{)'
+              replacement = r'\1\n        // ' + marker + r'\n        ' + call + ';'
+              src, count = re.subn(pattern, replacement, src, count=1)
+              if count != 1:
+                  raise SystemExit(filename + ': cannot find setup block for ' + member)
+              write(filename, src)
+              print(filename + ': installed full-screen fitting call for ' + member)
+
+          ensure_sprite_fit_call('HelloWorldSpecialAttack.cpp', 'mSpecialAttackWhiteFlash',
+                                 'MFM_FitFlashToVisibleScreen(mSpecialAttackWhiteFlash)',
+                                 'MFM_PARENTAL_ATTACK_FULL_FLASH_CALL_V1')
+          ensure_sprite_fit_call('HelloWorldFridge.cpp', 'mFridgeFlashOverlay',
+                                 'MFM_FitFridgeFlashToVisibleScreen(mFridgeFlashOverlay)',
+                                 'MFM_BOSS_ENTRY_FULL_FLASH_CALL_V1')
+          ensure_sprite_fit_call('HelloWorldFridge.cpp', 'mFridgeDeathScreenWhite',
+                                 'MFM_FitFridgeFlashToVisibleScreen(mFridgeDeathScreenWhite)',
+                                 'MFM_BOSS_DEATH_FULL_FLASH_CALL_V1')
+
           # Confirm each intended effect calls its matching helper.
           checks = {
               'EndScreen.cpp': ['MFM_FitEndScreenOverlay(mWhiteFill)', 'MFM_FitEndScreenOverlay(mBlackFill)'],
               'HelloWorldSpecialAttack.cpp': ['MFM_FitFlashToVisibleScreen(mSpecialAttackWhiteFlash)'],
-              'HelloWorldFridge.cpp': ['MFM_FitFridgeFlashToVisibleScreen(mFridgeFlashOverlay)'],
+              'HelloWorldFridge.cpp': ['MFM_FitFridgeFlashToVisibleScreen(mFridgeFlashOverlay)', 'MFM_FitFridgeFlashToVisibleScreen(mFridgeDeathScreenWhite)'],
           }
           for filename, needles in checks.items():
               text = read(filename)
@@ -1017,7 +1041,7 @@ jobs:
                   if needle not in text:
                       raise SystemExit(filename + ': expected full-screen flash call missing: ' + needle)
           
-          print('Applied shop floor offset, edge-anchored Power-Ups shelf, centered tutorial, and verified EndScreen/Parental Attack/boss-entry full-screen flashes.')
+          print('Applied shop floor offset, edge-anchored Power-Ups shelf, centered tutorial, and verified EndScreen/Parental Attack/boss-entry/boss-death full-screen flashes.')
           PYSHOPLAYOUT
           python3 support/apply_shop_tutorial_layout.py "$P/Classes"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
