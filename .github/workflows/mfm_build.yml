@@ -1940,4 +1940,4 @@ jobs:
           print('иконки сгенерированы')
           PYICON
           sed -i 's#<application #<application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" #' "$A/src/main/AndroidManifest.xml"
-          else echo "icon.png не
+          else printf '%s\n' 'ic
