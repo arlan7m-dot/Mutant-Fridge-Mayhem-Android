@@ -2,7 +2,7 @@
 # Для обновления поверх старой версии сохраняет постоянный ключ подписи в релизе data (или использует Secret MFM_KEYSTORE_BASE64).
 # Android widescreen support is loaded from the separate mfm-widescreen-support.zip release asset.
 # Keep this workflow readable: no embedded Base64 archives or inline mega-scripts.
-name: Build MFM APK
+name: Build MFM APK (fix2-heredoc)
 on: workflow_dispatch
 
 jobs:
@@ -1839,4 +1839,4 @@ jobs:
           if len(active) + len(fallback) != 30:
               raise SystemExit("::error::Аудит не классифицировал все 30 уровней")
           print("iOS spawn coverage: %s / 30 levels" % len(active))
-          print("Legacy/boss fallbac
+          print("Lega
