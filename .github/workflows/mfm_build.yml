@@ -1838,5 +1838,5 @@ jobs:
 
           if len(active) + len(fallback) != 30:
               raise SystemExit("::error::Аудит не классифицировал все 30 уровней")
-          print("iOS spawn coverage:", len(active), "/ 30 levels")
-          print("Legacy/boss fallback
+          print("iOS spawn coverage: %s / 30 levels" % len(active))
+          print("Legacy/boss fallbac
