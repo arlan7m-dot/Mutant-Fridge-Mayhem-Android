@@ -854,16 +854,41 @@ jobs:
           normalize_position('mQuitBtn', 'MFM_MenuLeft(94)', 'MFM_MenuTop(56)')
           normalize_position('mStatsBtn', 'MFM_MenuRight(94)', 'MFM_MenuTop(56)')
 
-          # Normalize every remaining literal SHOP endpoint, including variants with float suffixes.
-          s = re.sub(r'(mShopBtn->setPositionX\s*\(\s*)1156(?:\.0+)?f?(\s*\))', r'\1MFM_MenuRight(124)\2', s)
-          s = re.sub(r'(mShopBtn->setPositionX\s*\(\s*lerpf\s*\(\s*)1356(?:\.0+)?f?(\s*,\s*)1156(?:\.0+)?f?', r'\1MFM_MenuRight(-100)\2MFM_MenuRight(124)', s)
-          s = re.sub(r'(mShopBtn->setPositionX\s*\(\s*lerpf\s*\(\s*)1156(?:\.0+)?f?(\s*,\s*)1356(?:\.0+)?f?', r'\1MFM_MenuRight(124)\2MFM_MenuRight(-100)', s)
+          # Normalize SHOP by semantic call-site, not by the original hard-coded
+          # coordinates: the frontend script may already have rewritten those values.
+          lines = s.splitlines(True)
+          shop_calls = 0
+          for i, line in enumerate(lines):
+              if 'mShopBtn->setPositionX' not in line:
+                  continue
+              shop_calls += 1
+              if 'lerpf(' in line:
+                  # Fade-in enters from beyond the right edge; fade-out leaves it.
+                  if 'setOpacity(255 * p)' in line or 'setOpacity(255*p)' in line:
+                      line = re.sub(r'(mShopBtn->setPositionX\s*\(\s*lerpf\s*\()[^,]+,\s*[^,]+,',
+                                    r'\1MFM_MenuRight(-100), MFM_MenuRight(124),', line)
+                  elif 'setOpacity(0)' in line or 'setOpacity(255)' in line:
+                      line = re.sub(r'(mShopBtn->setPositionX\s*\(\s*lerpf\s*\()[^,]+,\s*[^,]+,',
+                                    r'\1MFM_MenuRight(124), MFM_MenuRight(-100),', line)
+              elif 'setOpacity(0)' in line:
+                  line = re.sub(r'(mShopBtn->setPositionX\s*\()(?!MFM_MenuRight\s*\()[^)]*(\))', r'\1MFM_MenuRight(-100)\2', line)
+              elif 'setOpacity(255)' in line:
+                  line = re.sub(r'(mShopBtn->setPositionX\s*\()(?!MFM_MenuRight\s*\()[^)]*(\))', r'\1MFM_MenuRight(124)\2', line)
+              lines[i] = line
+          s = ''.join(lines)
+
+          # Also normalize the initial two-dimensional placement if it survived
+          # the frontend pass in its original form.
+          s = re.sub(r'(mShopBtn->setPosition\s*\(\s*ccp\s*\()(?!MFM_MenuRight\s*\()[^,]+,',
+                     r'\1MFM_MenuRight(-100),', s, count=1)
 
           open(p, 'w', encoding='utf-8', newline='').write(s)
           for token in ('MFM_MenuLeft(94)', 'MFM_MenuRight(94)', 'MFM_MenuTop(56)', 'MFM_MenuRight(124)'):
               if token not in s:
                   raise SystemExit('MainMenuScene.cpp: missing tablet anchor ' + token)
-          print('MainMenuScene.cpp: tablet-aware anchors and SHOP animation repaired (idempotent)')
+          if shop_calls < 3:
+              raise SystemExit('MainMenuScene.cpp: expected SHOP initial/animation/final positions; found only ' + str(shop_calls) + ' setPositionX calls')
+          print('MainMenuScene.cpp: tablet-aware anchors and SHOP animation repaired (semantic, idempotent)')
           PYTABLET
           rm -rf shop-background
           mkdir -p shop-background
@@ -1915,23 +1940,4 @@ jobs:
           print('иконки сгенерированы')
           PYICON
           sed -i 's#<application #<application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" #' "$A/src/main/AndroidManifest.xml"
-          else echo "icon.png не найден в релизе data: иконка по умолчанию"; fi
-          # Один и тот же ключ обязателен для обновления APK поверх установленной версии.
-          # Сначала используем ключ из GitHub Actions Secret (если он настроен), иначе —
-          # постоянный файл mfm.keystore из релиза data.
-          KS="$GITHUB_WORKSPACE/dl/mfm.keystore"
-          if [ -n "${MFM_KEYSTORE_BASE64:-}" ]; then
-            echo "$MFM_KEYSTORE_BASE64" | base64 --decode > "$KS"
-          elif [ ! -f "$KS" ]; then
-            echo "Ключ подписи отсутствует: создаю его впервые и сохраняю в релиз data"
-            keytool -genkeypair -keystore "$KS" -alias mfm -keyalg RSA -keysize 2048 -validity 36500 -storepass mfmstore -keypass mfmstore -dname "CN=Mutant Fridge, O=MFM, C=XX"
-            if ! gh release upload data "$KS" --repo "$GITHUB_REPOSITORY" --clobber; then
-              echo "::error::Не удалось сохранить постоянный ключ подписи. Сборка остановлена, чтобы не выпустить APK с временным ключом."
-              exit 1
-            fi
-          fi
-          if ! keytool -list -keystore "$KS" -storepass mfmstore -alias mfm >/dev/null 2>&1; then
-            echo "::error::Ключ подписи отсутствует, повреждён или не соответствует alias/password mfm. Нельзя выпускать APK с новым случайным ключом."
-            exit 1
-          fi
-          if [ -z "${MFM_KEYSTORE_BASE64:-}" ] && [ "$(gh repo view "$GITHUB_REPOSIT
+          else echo "icon.png не
