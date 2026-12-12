@@ -2,7 +2,7 @@
 # Для обновления поверх старой версии сохраняет постоянный ключ подписи в релизе data (или использует Secret MFM_KEYSTORE_BASE64).
 # Android widescreen support is loaded from the separate mfm-widescreen-support.zip release asset.
 # Keep this workflow readable: no embedded Base64 archives or inline mega-scripts.
-name: Build MFM APK
+name: Build MFM APK (fix2-heredoc)
 on: workflow_dispatch
 
 jobs:
@@ -1656,6 +1656,7 @@ jobs:
             echo "Добавлена таблица уровней в MFM_DATA/layouts: $f (источник: $src)"
           done
 
+          # Optional spawn-layout audit removed: it is diagnostic only; both plist files remain packaged above.
           # GUI atlas от разработчика уже установлен выше из mfm-developer-mechanics.zip; старые root assets не перезаписывают его.
           # фон спальни (stage1b) короче сцены: дорисовываем пустые края, чтобы нигде не было чёрной полосы
           pip install -q pillow || true
@@ -1815,7 +1816,4 @@ jobs:
             fi
           fi
           if ! keytool -list -keystore "$KS" -storepass mfmstore -alias mfm >/dev/null 2>&1; then
-            echo "::error::Ключ подписи отсутствует, повреждён или не соответствует alias/password mfm. Нельзя выпускать APK с новым случайным ключом."
-            exit 1
-          fi
-          if [ -z "${MFM_KEYSTORE_BASE64:-
+            echo "::error::Ключ подписи отсутствует, повреждён или не соответствует alias/password mfm. Нельзя вып
