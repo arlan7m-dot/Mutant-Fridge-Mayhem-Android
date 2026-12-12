@@ -1830,3 +1830,10 @@ jobs:
             echo "::error::Ключ подписи отсутствует, повреждён или не соответствует alias/password mfm. Нельзя выпускать APK с другим ключом, иначе обновление поверх установленной версии не получится."
             exit 1
           fi
+      - name: Загрузить APK в Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mutant-Fridge-Android-APK
+          path: app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 14
