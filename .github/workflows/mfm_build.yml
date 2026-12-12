@@ -1057,7 +1057,8 @@ jobs:
       - name: Проверить баннер ачивок, widescreen-композиции и полноэкранные вспышки ДО компиляции
         run: |
           set -euo pipefail
-          P="$COCOS/projects/MFM/Classes"
+          # Проверяем именно Android Classes, которые использует ndk-build.
+          P="$COCOS/projects/MFM/proj.android/Classes"
           # Эти исходники берутся из актуального Classes.zip / support-архива.
           # Не заменяем механику: проверяем, что responsive helpers реально присутствуют
           # в исходниках, которые попадут в APK.
