@@ -1946,4 +1946,5 @@ jobs:
           G
           cd "$A"
           mkdir -p "$GITHUB_WORKSPACE/gp" && cp -r "$A"/. "$GITHUB_WORKSPACE/gp/" && cd "$GITHUB_WORKSPACE/gp"
-          printf "pluginManagement { repositor
+          cat > settings.gradle <<'SETTINGS'
+ 
