@@ -800,13 +800,12 @@ jobs:
           python3 support/apply_mfm_frontend_edge_layout.py "$P/Classes"
           # MFM_TABLET_MENU_VIEWPORT_V1: anchor menu controls to the real Cocos visible viewport.
           python3 - "$P/Classes/MainMenuScene.cpp" <<'PYTABLET'
-          import sys
+          import sys, re
           p = sys.argv[1]
           s = open(p, encoding='utf-8').read()
           marker = 'MFM_TABLET_MENU_VIEWPORT_V1'
-          if marker not in s:
-              helper = r"""
-          // MFM_TABLET_MENU_VIEWPORT_V1: responsive edge anchors for 16:9 phones and 16:10 tablets.
+          helper = r"""
+          // MFM_TABLET_MENU_VIEWPORT_V1: responsive edge anchors for phones and tablets.
           static float MFM_MenuLeft(float inset) {
               return CCDirector::sharedDirector()->getVisibleOrigin().x + inset;
           }
@@ -820,46 +819,46 @@ jobs:
               return CCDirector::sharedDirector()->getVisibleOrigin().y + CCDirector::sharedDirector()->getVisibleSize().height - inset;
           }
           """
-              # insert after using namespace declarations, before first helper
+          if marker not in s:
               anchor = 'using namespace CocosDenshion;'
-              if anchor not in s: raise SystemExit('MainMenuScene.cpp: cannot find helper insertion point')
+              if anchor not in s:
+                  raise SystemExit('MainMenuScene.cpp: cannot find helper insertion point')
               s = s.replace(anchor, anchor + '\n' + helper, 1)
-              replacements = {
-                  'mMenuBtn->setPosition(ccp(-100, 73));': 'mMenuBtn->setPosition(ccp(MFM_MenuLeft(-100), MFM_MenuBottom(73)));',
-                  'mShopBtn->setPosition(ccp(1356, 73));': 'mShopBtn->setPosition(ccp(MFM_MenuRight(-100), MFM_MenuBottom(73)));',
-                  'mQuitBtn->setPosition(ccp(94, 664));': 'mQuitBtn->setPosition(ccp(MFM_MenuLeft(94), MFM_MenuTop(56)));',
-                  'mStatsBtn->setPosition(ccp(1186, 664));': 'mStatsBtn->setPosition(ccp(MFM_MenuRight(94), MFM_MenuTop(56)));',
-                  'mMenuBtn->setPositionX(-100);': 'mMenuBtn->setPositionX(MFM_MenuLeft(-100));',
-                  'mShopBtn->setPositionX(1356);': 'mShopBtn->setPositionX(MFM_MenuRight(-100));',
-                  'lerpf(-100, 132, p)': 'lerpf(MFM_MenuLeft(-100), MFM_MenuLeft(132), p)',
-                  'lerpf(1356, 1156, p)': 'lerpf(MFM_MenuRight(-100), MFM_MenuRight(124), p)',
-                  'mMenuBtn->setPositionX(132);': 'mMenuBtn->setPositionX(MFM_MenuLeft(132));',
-                  'mShopBtn->setPositionX(1156);': 'mShopBtn->setPositionX(MFM_MenuRight(124));',
-                  'lerpf(132, -100, p)': 'lerpf(MFM_MenuLeft(132), MFM_MenuLeft(-100), p)',
-                  'lerpf(1156, 1356, p)': 'lerpf(MFM_MenuRight(124), MFM_MenuRight(-100), p)',
-              }
-              for a,b in replacements.items(): s=s.replace(a,b)
-              # The preceding frontend patch may already have rewritten the literal
-              # coordinates. Normalize button placements by member name as well,
-              # so this step does not depend on the original numeric coordinates.
-              import re
-              def normalize_position(member, x_expr, y_expr):
-                  nonlocal_dummy = None
-                  pattern = re.compile(r'(' + re.escape(member) + r'->setPosition\s*\(\s*ccp\s*\()\s*[^,]+\s*,\s*[^)]+(\)\s*\)\s*;)')
-                  return pattern.subn(lambda m: m.group(1) + x_expr + ', ' + y_expr + m.group(2), s, count=1)
-              if 'MFM_MenuLeft(94)' not in s:
-                  s, n = normalize_position('mQuitBtn', 'MFM_MenuLeft(94)', 'MFM_MenuTop(56)')
-                  if n != 1: raise SystemExit('MainMenuScene.cpp: cannot normalize QUIT button position')
-              if 'MFM_MenuRight(94)' not in s:
-                  s, n = normalize_position('mStatsBtn', 'MFM_MenuRight(94)', 'MFM_MenuTop(56)')
-                  if n != 1: raise SystemExit('MainMenuScene.cpp: cannot normalize STATS button position')
-              open(p,'w',encoding='utf-8',newline='').write(s)
-              print('MainMenuScene.cpp: tablet-aware viewport anchors installed')
-          else:
-              print('MainMenuScene.cpp: tablet viewport anchors already installed')
-          # Verify actual dynamic anchors are present.
+
+          # Always repair positions, even if a previous run inserted the marker
+          # but stopped before all button animation expressions were converted.
+          replacements = {
+              'mMenuBtn->setPosition(ccp(-100, 73));': 'mMenuBtn->setPosition(ccp(MFM_MenuLeft(-100), MFM_MenuBottom(73)));',
+              'mShopBtn->setPosition(ccp(1356, 73));': 'mShopBtn->setPosition(ccp(MFM_MenuRight(-100), MFM_MenuBottom(73)));',
+              'mQuitBtn->setPosition(ccp(94, 664));': 'mQuitBtn->setPosition(ccp(MFM_MenuLeft(94), MFM_MenuTop(56)));',
+              'mStatsBtn->setPosition(ccp(1186, 664));': 'mStatsBtn->setPosition(ccp(MFM_MenuRight(94), MFM_MenuTop(56)));',
+              'mMenuBtn->setPositionX(-100);': 'mMenuBtn->setPositionX(MFM_MenuLeft(-100));',
+              'mShopBtn->setPositionX(1356);': 'mShopBtn->setPositionX(MFM_MenuRight(-100));',
+              'mMenuBtn->setPositionX(132);': 'mMenuBtn->setPositionX(MFM_MenuLeft(132));',
+              'mShopBtn->setPositionX(1156);': 'mShopBtn->setPositionX(MFM_MenuRight(124));',
+          }
+          for a, b in replacements.items():
+              s = s.replace(a, b)
+          # Animate SHOP relative to the visible right edge.
+          s = re.sub(r'(mShopBtn->setPositionX\s*\(\s*lerpf\s*\()\s*1356\s*,\s*1156\s*,', r'\1MFM_MenuRight(-100), MFM_MenuRight(124),', s)
+          s = re.sub(r'(mShopBtn->setPositionX\s*\(\s*lerpf\s*\()\s*1156\s*,\s*1356\s*,', r'\1MFM_MenuRight(124), MFM_MenuRight(-100),', s)
+          s = re.sub(r'(mMenuBtn->setPositionX\s*\(\s*lerpf\s*\()\s*-100\s*,\s*132\s*,', r'\1MFM_MenuLeft(-100), MFM_MenuLeft(132),', s)
+          s = re.sub(r'(mMenuBtn->setPositionX\s*\(\s*lerpf\s*\()\s*132\s*,\s*-100\s*,', r'\1MFM_MenuLeft(132), MFM_MenuLeft(-100),', s)
+
+          def normalize_position(member, x_expr, y_expr):
+              global s
+              pattern = re.compile(r'(' + re.escape(member) + r'->setPosition\s*\(\s*ccp\s*\()\s*[^,]+\s*,\s*[^)]+(\)\s*\);)')
+              s, n = pattern.subn(lambda m: m.group(1) + x_expr + ', ' + y_expr + m.group(2), s, count=1)
+              if n != 1:
+                  raise SystemExit('MainMenuScene.cpp: cannot normalize ' + member + ' position')
+          normalize_position('mQuitBtn', 'MFM_MenuLeft(94)', 'MFM_MenuTop(56)')
+          normalize_position('mStatsBtn', 'MFM_MenuRight(94)', 'MFM_MenuTop(56)')
+
+          open(p, 'w', encoding='utf-8', newline='').write(s)
           for token in ('MFM_MenuLeft(94)', 'MFM_MenuRight(94)', 'MFM_MenuTop(56)', 'MFM_MenuRight(124)'):
-              if token not in s: raise SystemExit('MainMenuScene.cpp: missing tablet anchor ' + token)
+              if token not in s:
+                  raise SystemExit('MainMenuScene.cpp: missing tablet anchor ' + token)
+          print('MainMenuScene.cpp: tablet-aware anchors and SHOP animation repaired (idempotent)')
           PYTABLET
           rm -rf shop-background
           mkdir -p shop-background
@@ -1931,4 +1930,9 @@ jobs:
             exit 1
           fi
           if [ -z "${MFM_KEYSTORE_BASE64:-}" ] && [ "$(gh repo view "$GITHUB_REPOSITORY" --json isPrivate -q .isPrivate 2>/dev/null)" = "false" ]; then
-            echo "::warning::Репозиторий публичный: mfm.keystore в релизе data доступен всем. Для защит
+            echo "::warning::Репозиторий публичный: mfm.keystore в релизе data доступен всем. Для защиты перенеси его в GitHub Actions Secret MFM_KEYSTORE_BASE64 и удали файл из публичного релиза."
+          fi
+          export MFM_KEYSTORE="$KS"
+          cat > "$A/build.gradle" <<'G'
+          plugins { id 'com.android.application' version '8.1.4' }
+          def mfmVer = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger() 
