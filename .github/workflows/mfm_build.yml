@@ -982,7 +982,7 @@ jobs:
               if ('static void ' + helper + '(') not in text:
                   if anchor not in text:
                       raise SystemExit(filename + ': cannot insert ' + helper + ' (namespace anchor missing)')
-                  insertion = anchor + '\n\n' + helper_body.format(helper=helper)
+                  insertion = anchor + '\n\n' + helper_body.replace('{helper}', helper)
                   text = text.replace(anchor, insertion, 1)
                   write(filename, text)
                   print(filename + ': installed missing full-screen flash helper ' + helper)
