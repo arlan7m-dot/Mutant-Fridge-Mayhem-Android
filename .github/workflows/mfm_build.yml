@@ -820,48 +820,39 @@ jobs:
               with open(os.path.join(P, name), 'w', encoding='utf-8', newline='') as f:
                   f.write(data)
           
-          # 1) Move only background-layer children down. The Cover/Fill patch may replace
-          #    the old mBg variable, so do not depend on mBg->setPosition/addChild syntax.
-          for name, cls in (("ShopScene.cpp", "ShopScene"), ("ShopOverlay.cpp", "ShopOverlay")):
+          # 1) Align the shop background's actual floor plane with the characters' feet.
+          #    Do not shift every negative-Z child: that moved the floor AWAY from the feet.
+          header_path = os.path.join(P, "MFMShopBackground.h")
+          header = open(header_path, encoding="utf-8").read()
+          floor_helper = r'''
+          // MFM_SHOP_FLOOR_CONTACT_V2: align the photographed floor plane to the shop characters' feet.
+          static inline void mfmAlignShopBackgroundFloor(cocos2d::CCSprite* bg, float floorPixelYFromTop, float targetFloorY)
+          {
+              if (!bg) return;
+              const cocos2d::CCSize image = bg->getContentSize();
+              if (image.height <= 0.0f) return;
+              const float currentFloorY = bg->getPositionY() +
+                  (image.height * 0.5f - floorPixelYFromTop) * bg->getScaleY();
+              bg->setPositionY(bg->getPositionY() + targetFloorY - currentFloorY);
+          }
+          '''
+          if "MFM_SHOP_FLOOR_CONTACT_V2" not in header:
+              if "#endif" not in header:
+                  raise SystemExit("MFMShopBackground.h: #endif missing")
+              header = header.replace("#endif", floor_helper + "\n#endif", 1)
+              open(header_path, "w", encoding="utf-8", newline="").write(header)
+          for name in ("ShopScene.cpp", "ShopOverlay.cpp"):
               src = read(name)
-              marker = "MFM_SHOP_FLOOR_ALIGNMENT_DROP_40"
+              marker = "MFM_SHOP_FLOOR_CONTACT_V2"
               if marker not in src:
-                  anchor = "void " + cls + "::setupBackground()"
-                  if anchor not in src:
-                      raise SystemExit(name + ": setupBackground anchor missing")
-                  begin = src.index(anchor)
-                  brace = src.find("{", begin)
-                  if brace < 0:
-                      raise SystemExit(name + ": setupBackground body missing")
-                  depth = 0
-                  end_body = -1
-                  for i in range(brace, len(src)):
-                      if src[i] == "{":
-                          depth += 1
-                      elif src[i] == "}":
-                          depth -= 1
-                          if depth == 0:
-                              end_body = i
-                              break
-                  if end_body < 0:
-                      raise SystemExit(name + ": malformed setupBackground body")
-                  # setupBackground creates only the background layer. Shift its negative-z
-                  # child nodes, leaving all character sprites and their coordinates untouched.
-                  floor_shift = ("\n              // MFM_SHOP_FLOOR_ALIGNMENT_DROP_40: shift background art only; never move characters.\n"
-                      "              CCArray* mfmFloorChildren = this->getChildren();\n"
-                      "              if (mfmFloorChildren) {\n"
-                      "                  CCObject* mfmFloorObj = NULL;\n"
-                      "                  CCARRAY_FOREACH(mfmFloorChildren, mfmFloorObj) {\n"
-                      "                      CCNode* mfmFloorNode = (CCNode*)mfmFloorObj;\n"
-                      "                      if (mfmFloorNode && mfmFloorNode->getZOrder() < 0) {\n"
-                      "                          mfmFloorNode->setPositionY(mfmFloorNode->getPositionY() - 40.0f);\n"
-                      "                      }\n"
-                      "                  }\n"
-                      "              }\n          ")
-                  src = src[:end_body] + floor_shift + src[end_body:]
+                  pattern = re.compile(r"mBg\s*=\s*mfmCreateShopBackground\(this,\s*(?:true|false)\);")
+                  src, count = pattern.subn(lambda m: m.group(0) + "\n    mfmAlignShopBackgroundFloor(mBg, 520.0f, 150.0f); // " + marker, src, count=1)
+                  if count != 1:
+                      raise SystemExit(name + ": expected one mfmCreateShopBackground assignment for floor alignment; found " + str(count))
                   write(name, src)
-              if marker not in read(name):
-                  raise SystemExit(name + ": background floor offset was not installed")
+              src = read(name)
+              if marker not in src or "MFM_SHOP_FLOOR_ALIGNMENT_DROP_40" in src:
+                  raise SystemExit(name + ": shop floor contact alignment missing or obsolete -40px shift remains")
           # 2) Edge-anchor the Power-Ups shelf and its toggle button, keeping the original slide easing.
           for name in ('ShopScene.cpp', 'ShopOverlay.cpp'):
               src = read(name)
@@ -1146,18 +1137,20 @@ jobs:
                   if needle not in text:
                       raise SystemExit(filename + ': expected full-screen flash call missing: ' + needle)
           
-          print('Applied shop floor offset, edge-anchored Power-Ups shelf, centered tutorial, and verified EndScreen/Parental Attack/boss-entry/boss-death full-screen flashes.')
+          print('Aligned the shop background floor to character feet; edge-anchored Power-Ups shelf; centered tutorial; verified full-screen flashes.')
           PYSHOPLAYOUT
           python3 support/apply_shop_tutorial_layout.py "$P/Classes"
-          grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
-          grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
+          grep -q 'MFM_SHOP_FLOOR_CONTACT_V2' "$P/Classes/ShopScene.cpp"
+          grep -q 'MFM_SHOP_FLOOR_CONTACT_V2' "$P/Classes/ShopOverlay.cpp"
+          ! grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
+          ! grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopScene.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_TUTORIAL_CENTER_WIDE_V2' "$P/Classes/HelloWorldTutorial.cpp"
           grep -q 'MFM_FitEndScreenOverlay(mWhiteFill)' "$P/Classes/EndScreen.cpp"
           grep -q 'MFM_FitFlashToVisibleScreen(mSpecialAttackWhiteFlash)' "$P/Classes/HelloWorldSpecialAttack.cpp"
           grep -q 'MFM_FitFridgeFlashToVisibleScreen(mFridgeFlashOverlay)' "$P/Classes/HelloWorldFridge.cpp"
-          echo "Shop floor + edge shelf + centered tutorial patches applied before ndk-build."
+          echo "Shop floor-to-feet alignment + edge shelf + centered tutorial patches applied before ndk-build."
 
       - name: Проверить баннер ачивок, widescreen-композиции и полноэкранные вспышки ДО компиляции
         run: |
