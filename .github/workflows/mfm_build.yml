@@ -1302,6 +1302,308 @@ jobs:
           print('Applied shop floor offset, edge-anchored Power-Ups shelf, centered tutorial, and verified EndScreen/Parental Attack/boss-entry/boss-death full-screen flashes.')
           PYSHOPLAYOUT
           python3 support/apply_shop_tutorial_layout.py "$P/Classes"
+          # MFM_OVERLAY_SHELF_AND_RESULTS_BG: кнопка поверапов к краю + фон результатов во всю ширину
+          cat > support/apply_mfm_overlay_results.py <<'PYOR'
+          import sys, os, re
+          P = sys.argv[1]
+          def edit(name, fn):
+              path = os.path.join(P, name)
+              s = open(path, encoding='utf-8', errors='replace').read()
+              open(path, 'w', encoding='utf-8', newline='').write(fn(s))
+          def once(s, old, new):
+              if s.count(old) != 1:
+                  raise SystemExit('не найдено место для патча: ' + old)
+              return s.replace(old, new)
+
+          def overlay(s):
+              # окно после уровня уже сдвинуто вместе с экраном результатов - вычитаем этот сдвиг
+              a = s.index('static float mfmShopShelfOpenX(')
+              b = s.index('static float mfmShopPowerupButtonOpenX(')
+              b = s.index('}', b) + 1
+              block = s[a:b].replace('origin.x', '(origin.x - mfmShopShift())')
+              block = block.replace('getVisibleOrigin().x', 'getVisibleOrigin().x - mfmShopShift()')
+              shift = ('static float mfmShopShift()\n{\n    return MAX(0.0f, (CCDirector::sharedDirector()'
+                       '->getVisibleSize().width - 1280.0f) * 0.5f);\n}\n')
+              s = s[:a] + shift + block + s[b:]
+              line = 'mPowerups[i].homePos = ccp(iconScreenX[i], iconScreenY[i]);'
+              return once(s, line, line + '\n        mPowerups[i].homePos.x -= mfmShopShift();')
+
+          def results(s):
+              old = 'ccp(639, 363), 0.97f, 0);'
+              new = old + """
+              // зеркальные копии звёздного фона по бокам
+              if (mBackground) {
+                  const float w = mBackground->getContentSize().width * 0.97f;
+                  for (int side = -1; side <= 1; side += 2) {
+                      CCSprite* copy = mkSpr(this, "chapterselect_background_tiled.png",
+                          ccp(639 + side * (w - 2.0f), 363), 0.97f, 0);
+                      if (copy) copy->setFlipX(true);
+                  }
+              }"""
+              return once(s, old, new)
+
+          edit('ShopOverlay.cpp', overlay)
+          edit('ResultsScreen.cpp', results)
+          print('OK: overlay power-ups edge + results background')
+          PYOR
+          python3 support/apply_mfm_overlay_results.py "$P/Classes"
+          # MFM_SAVE_IO: кнопки импорта и экспорта сохранения в настройках
+          cat > "$P/Classes/MFMSaveIO.h" <<'SAVEH'
+          #ifndef MFM_SAVE_IO_H
+          #define MFM_SAVE_IO_H
+          // Импорт и экспорт сохранения в формате UserDefault.xml
+          #include <string>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <vector>
+          #include "cocos2d.h"
+          #include "platform/android/jni/JniHelper.h"
+          #include "SimpleAudioEngine.h"
+          #include "UIButton.h"
+          #include "PlayerSessionData.h"
+          #include "AchievementManager.h"
+          #include "SettingsScene.h"
+          #include "SplashScene.h"
+          
+          // макросы ccp и callfunc_selector требуют этого
+          using namespace cocos2d;
+
+          namespace mfmsave {
+          
+          struct Key { std::string name; char type; };
+          
+          static inline void add(std::vector<Key>& v, const std::string& n, char t) { Key k; k.name = n; k.type = t; v.push_back(k); }
+          
+          static inline std::vector<Key> keys() {
+              std::vector<Key> v;
+              add(v, "mfm_coins", 'i');
+              const char* strs[] = { "mfm_upgrades", "mfm_col2", "mfm_powerups", "mfm_shopchars", "mfm_chartime",
+                                     "leaderboard_display_name", "leaderboard_user_id" };
+              for (int i = 0; i < 7; ++i) add(v, strs[i], 's');
+              add(v, "mfm_music_vol", 'f'); add(v, "mfm_sfx_vol", 'f');
+              add(v, "mfm_ach_kills", 'i'); add(v, "mfm_ach_maxcombo", 'i');
+              char b[64];
+              for (int i = 0; i < AchievementManager::COUNT; ++i) { sprintf(b, "mfm_ach_%d", i); add(v, b, 'b'); }
+              add(v, "tutorial_shown", 'b');
+              for (int i = 2; i <= 4; ++i) { sprintf(b, "tutorial%d_shown", i); add(v, b, 'b'); }
+              for (int c = 1; c <= 3; ++c)
+                  for (int l = 1; l <= 10; ++l) { sprintf(b, "best_score_ch%d_l%d", c, l); add(v, b, 'i'); }
+              return v;
+          }
+          
+          static inline void replaceAll(std::string& s, const std::string& a, const std::string& b) {
+              for (size_t p = s.find(a); p != std::string::npos; p = s.find(a, p + b.size())) s.replace(p, a.size(), b);
+          }
+          
+          static inline std::string makeXml() {
+              cocos2d::CCUserDefault* ud = cocos2d::CCUserDefault::sharedUserDefault();
+              std::string x = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<userDefaultRoot>\n";
+              std::vector<Key> k = keys();
+              for (size_t i = 0; i < k.size(); ++i) {
+                  const char* n = k[i].name.c_str();
+                  std::string val;
+                  char b[64];
+                  if (k[i].type == 'i') { sprintf(b, "%d", ud->getIntegerForKey(n, 0)); val = b; }
+                  else if (k[i].type == 'f') { sprintf(b, "%f", ud->getFloatForKey(n, 0.5f)); val = b; }
+                  else if (k[i].type == 'b') { val = ud->getBoolForKey(n, false) ? "true" : "false"; }
+                  else {
+                      val = ud->getStringForKey(n, "");
+                      if (val.empty()) continue;
+                      replaceAll(val, "&", "&amp;"); replaceAll(val, "<", "&lt;"); replaceAll(val, ">", "&gt;");
+                  }
+                  x += "    <" + k[i].name + ">" + val + "</" + k[i].name + ">\n";
+              }
+              x += "</userDefaultRoot>\n";
+              return x;
+          }
+          
+          static inline bool readTag(const std::string& x, const std::string& name, std::string& out) {
+              const std::string a = "<" + name + ">", b = "</" + name + ">";
+              size_t p = x.find(a);
+              if (p == std::string::npos) return false;
+              p += a.size();
+              size_t q = x.find(b, p);
+              if (q == std::string::npos) return false;
+              out = x.substr(p, q - p);
+              replaceAll(out, "&lt;", "<"); replaceAll(out, "&gt;", ">"); replaceAll(out, "&quot;", "\"");
+              replaceAll(out, "&apos;", "'"); replaceAll(out, "&amp;", "&");
+              return true;
+          }
+          
+          // false - файл не похож на сохранение, тогда ничего не меняется
+          static inline bool importXml(const std::string& x) {
+              if (x.find("<userDefaultRoot>") == std::string::npos || x.find("</userDefaultRoot>") == std::string::npos) return false;
+              std::vector<Key> k = keys();
+              std::string val;
+              if (!readTag(x, "mfm_coins", val)) return false;
+              for (size_t i = 0; i < k.size(); ++i) {
+                  if ((k[i].type == 'i' || k[i].type == 'f') && readTag(x, k[i].name, val)) {
+                      char* end = NULL;
+                      strtod(val.c_str(), &end);
+                      if (val.empty() || end == val.c_str() || *end != '\0') return false;
+                  }
+              }
+              PlayerSessionData::reset();
+              AchievementManager::reset();
+              cocos2d::CCUserDefault* ud = cocos2d::CCUserDefault::sharedUserDefault();
+              for (size_t i = 0; i < k.size(); ++i) {
+                  const char* n = k[i].name.c_str();
+                  const bool has = readTag(x, k[i].name, val);
+                  if (k[i].type == 'i') ud->setIntegerForKey(n, has ? atoi(val.c_str()) : 0);
+                  else if (k[i].type == 'f') ud->setFloatForKey(n, has ? (float)atof(val.c_str()) : 0.5f);
+                  else if (k[i].type == 'b') ud->setBoolForKey(n, has && val == "true");
+                  else if (has) ud->setStringForKey(n, val);
+              }
+              ud->flush();
+              PlayerSessionData::load();
+              AchievementManager::load();
+              SettingsScene::loadSettings();
+              return true;
+          }
+          
+          static inline void javaExport(const std::string& xml) {
+              cocos2d::JniMethodInfo t;
+              if (cocos2d::JniHelper::getStaticMethodInfo(t, "com/mfm/game/MFM", "mfmExportSave", "(Ljava/lang/String;)V")) {
+                  jstring s = t.env->NewStringUTF(xml.c_str());
+                  t.env->CallStaticVoidMethod(t.classID, t.methodID, s);
+                  t.env->DeleteLocalRef(s);
+                  t.env->DeleteLocalRef(t.classID);
+              }
+          }
+          
+          static inline void javaImport() {
+              cocos2d::JniMethodInfo t;
+              if (cocos2d::JniHelper::getStaticMethodInfo(t, "com/mfm/game/MFM", "mfmImportSave", "()V")) {
+                  t.env->CallStaticVoidMethod(t.classID, t.methodID);
+                  t.env->DeleteLocalRef(t.classID);
+              }
+          }
+          
+          static inline std::string javaResult() {
+              cocos2d::JniMethodInfo t;
+              std::string r;
+              if (cocos2d::JniHelper::getStaticMethodInfo(t, "com/mfm/game/MFM", "mfmTakeResult", "()Ljava/lang/String;")) {
+                  jstring s = (jstring)t.env->CallStaticObjectMethod(t.classID, t.methodID);
+                  if (s) { r = cocos2d::JniHelper::jstring2string(s); t.env->DeleteLocalRef(s); }
+                  t.env->DeleteLocalRef(t.classID);
+              }
+              return r;
+          }
+          
+          }
+          
+          class MFMSaveIO : public cocos2d::CCNode {
+          public:
+              // ref - кнопка reset data: новые кнопки появляются и исчезают вместе с ней
+              static MFMSaveIO* create(UIButton* ref) {
+                  MFMSaveIO* n = new MFMSaveIO();
+                  n->init();
+                  n->autorelease();
+                  n->setup(ref);
+                  return n;
+              }
+          
+              void setup(UIButton* ref) {
+                  mRef = ref; mTimer = 0;
+                  mExport = make("mfm-export-save.png", 480, callfunc_selector(MFMSaveIO::onExport));
+                  mImport = make("mfm-import-save.png", 800, callfunc_selector(MFMSaveIO::onImport));
+                  mMsg = cocos2d::CCLabelBMFont::create("invalid save file..", "font_alertbody_white.fnt");
+                  if (mMsg) {
+                      mMsg->setPosition(ccp(640, 215));
+                      mMsg->setScale(0.64f);
+                      mMsg->setVisible(false);
+                      addChild(mMsg, 5);
+                  }
+                  scheduleUpdate();
+              }
+          
+              virtual void update(float dt) {
+                  const int op = mRef->getSprite()->getOpacity();
+                  const bool on = mRef->isEnabled() && getParent() && getParent()->isVisible();
+                  sync(mExport, op, on);
+                  sync(mImport, op, on);
+                  if (mTimer > 0) {
+                      mTimer -= dt;
+                      if (mMsg && (mTimer <= 0 || !on)) { mMsg->setVisible(false); mTimer = 0; }
+                  }
+                  const std::string r = mfmsave::javaResult();
+                  if (r.empty()) return;
+                  if (r == "EXPORTED") show("save exported!");
+                  else if (r.compare(0, 5, "DATA:") == 0 && mfmsave::importXml(r.substr(5))) {
+                      CocosDenshion::SimpleAudioEngine::sharedEngine()->stopBackgroundMusic();
+                      CocosDenshion::SimpleAudioEngine::sharedEngine()->stopAllEffects();
+                      CocosDenshion::SimpleAudioEngine::sharedEngine()->setBackgroundMusicVolume(SettingsScene::getMusicVolume());
+                      CocosDenshion::SimpleAudioEngine::sharedEngine()->setEffectsVolume(SettingsScene::getSfxVolume());
+                      cocos2d::CCDirector::sharedDirector()->replaceScene(
+                          cocos2d::CCTransitionFade::create(0.5f, SplashScene::scene()));
+                  } else {
+                      CocosDenshion::SimpleAudioEngine::sharedEngine()->playEffect("sfx_disabled.wav");
+                      show(r == "FAILED" ? "could not save the file.." : "invalid save file..");
+                  }
+              }
+          
+              void onExport() { mfmsave::javaExport(mfmsave::makeXml()); }
+              void onImport() { mfmsave::javaImport(); }
+          
+          private:
+              UIButton* mRef;
+              UIButton* mExport;
+              UIButton* mImport;
+              cocos2d::CCLabelBMFont* mMsg;
+              float mTimer;
+          
+              UIButton* make(const char* png, float x, cocos2d::SEL_CallFunc sel) {
+                  UIButton* b = UIButton::create(png, 0.5f, 0.53f, 0.47f, 150.0f, 45.0f, true);
+                  if (!b) return NULL;
+                  b->setPosition(ccp(x, 296));
+                  b->setTarget(this, sel);
+                  b->setClickSound("sfx_menu_button1.wav");
+                  b->setCallbackDelay(0.1f);
+                  b->getSprite()->setOpacity(0);
+                  b->setEnabled(false);
+                  addChild(b, 1);
+                  return b;
+              }
+              void sync(UIButton* b, int op, bool on) {
+                  if (!b) return;
+                  b->setVisible(op > 0);
+                  b->getSprite()->setOpacity((GLubyte)op);
+                  b->setEnabled(on);
+              }
+              void show(const char* text) {
+                  if (!mMsg) return;
+                  mMsg->stopAllActions();
+                  mMsg->setString(text);
+                  mMsg->setVisible(true);
+                  mMsg->setOpacity(255);
+                  mMsg->setColor(cocos2d::ccc3(255, 255, 255));
+                  mMsg->runAction(cocos2d::CCSequence::create(
+                      cocos2d::CCTintTo::create(0.08f, 255, 0, 0), cocos2d::CCTintTo::create(0.08f, 255, 255, 255),
+                      cocos2d::CCDelayTime::create(0.05f),
+                      cocos2d::CCTintTo::create(0.08f, 255, 0, 0), cocos2d::CCTintTo::create(0.08f, 255, 255, 255), NULL));
+                  mTimer = 2.5f;
+              }
+          };
+          
+          #endif
+          SAVEH
+          cat > support/apply_mfm_saveio.py <<'PYSAVE'
+          import sys, os
+          P = sys.argv[1]
+          def edit(name, old, new):
+              path = os.path.join(P, name)
+              s = open(path, encoding='utf-8', errors='replace').read()
+              if s.count(old) != 1:
+                  raise SystemExit(name + ': не найдено место для патча')
+              open(path, 'w', encoding='utf-8', newline='').write(s.replace(old, new))
+          edit('UIButton.h', 'bool isPressed() const { return mPressed; }',
+               'bool isPressed() const { return mPressed; }\n    bool isEnabled() const { return mEnabled; }')
+          edit('SettingsScene.cpp', 'this->addChild(mResetDataBtn, 8);',
+               'this->addChild(mResetDataBtn, 8);\n    this->addChild(MFMSaveIO::create(mResetDataBtn), 50);')
+          edit('SettingsScene.cpp', '#include "SettingsScene.h"', '#include "SettingsScene.h"\n#include "MFMSaveIO.h"')
+          print('OK: import/export buttons')
+          PYSAVE
+          python3 support/apply_mfm_saveio.py "$P/Classes"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopScene.cpp"
@@ -1628,6 +1930,10 @@ jobs:
           echo "Developer layouts + USER-UPLOADED GUI sprite atlas (PNG+PLIST) installed in APK assets."
           # Исходная картинка магазина без изменений; C++ загружает её как mfm-shop-bg.png.
           cp shop-background/assets/mfm-shop-bg.png "$A/src/main/assets/MFM_DATA/mfm-shop-bg.png"
+          for f in mfm-export-save.png mfm-import-save.png; do
+            test -s "$GITHUB_WORKSPACE/dl/$f" || { echo "::error::Добавь $f в assets релиза data"; exit 1; }
+            cp "$GITHUB_WORKSPACE/dl/$f" "$A/src/main/assets/MFM_DATA/$f"
+          done
           test -s "$A/src/main/assets/MFM_DATA/mfm-shop-bg.png"
 
           # --- Android: таблицы настройки уровней и сопоставления iOS-сцен
@@ -1965,6 +2271,73 @@ jobs:
               }
           """ + s[i:]
 
+          if 'MFM_SAVE_IO' not in s:
+              i = s.rstrip().rfind('}')
+              s = s[:i] + """
+              // MFM_SAVE_IO
+              private static String mfmPicked = "";
+              private static String mfmOutgoing = "";
+          
+              public static void mfmExportSave(final String xml) {
+                  mfmOutgoing = xml;
+                  mfmPick(android.content.Intent.ACTION_CREATE_DOCUMENT, "text/xml", 7101);
+              }
+          
+              public static void mfmImportSave() {
+                  mfmPick(android.content.Intent.ACTION_OPEN_DOCUMENT, "*/*", 7102);
+              }
+          
+              private static void mfmPick(final String action, final String type, final int code) {
+                  final android.app.Activity a = (android.app.Activity) getContext();
+                  a.runOnUiThread(new Runnable() {
+                      public void run() {
+                          try {
+                              android.content.Intent it = new android.content.Intent(action);
+                              it.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+                              it.setType(type);
+                              if (code == 7101) it.putExtra(android.content.Intent.EXTRA_TITLE, "UserDefault.xml");
+                              a.startActivityForResult(it, code);
+                          } catch (Exception e) {
+                              mfmSetResult("FAILED");
+                          }
+                      }
+                  });
+              }
+          
+              private static synchronized void mfmSetResult(String r) { mfmPicked = r; }
+          
+              public static synchronized String mfmTakeResult() {
+                  String r = mfmPicked;
+                  mfmPicked = "";
+                  return r;
+              }
+          
+              @Override
+              protected void onActivityResult(int code, int result, android.content.Intent data) {
+                  super.onActivityResult(code, result, data);
+                  if ((code != 7101 && code != 7102) || result != android.app.Activity.RESULT_OK
+                          || data == null || data.getData() == null) return;
+                  try {
+                      if (code == 7101) {
+                          java.io.OutputStream out = getContentResolver().openOutputStream(data.getData(), "wt");
+                          out.write(mfmOutgoing.getBytes("UTF-8"));
+                          out.close();
+                          mfmSetResult("EXPORTED");
+                      } else {
+                          java.io.InputStream in = getContentResolver().openInputStream(data.getData());
+                          java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                          byte[] b = new byte[4096];
+                          int n;
+                          while ((n = in.read(b)) > 0 && buf.size() < 262144) buf.write(b, 0, n);
+                          in.close();
+                          mfmSetResult("DATA:" + new String(buf.toByteArray(), "UTF-8").replace((char) 0, ' '));
+                      }
+                  } catch (Exception e) {
+                      mfmSetResult(code == 7101 ? "FAILED" : "DATA:");
+                  }
+              }
+          """ + s[i:]
+          
           with open(p, 'w', encoding='utf-8') as f:
               f.write(s)
           print('MFM.java подготовлен: media volume keys + Android immersive sticky navigation hiding')
