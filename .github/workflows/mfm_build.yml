@@ -118,6 +118,10 @@ jobs:
             cmp -s "developer-mechanics/Classes/$f" "$P/Classes/$f" || { echo "::error::Не применился файл механик $f"; exit 1; }
           done
           echo "Все 7 исходников механик разработчика применены к P/Classes ДО ndk-build."
+          # MFM_NEW_ENEMY: свежий HelloWorldEnemy.cpp из релиза data заменяет старый
+          test -s dl/HelloWorldEnemy.cpp || { echo "::error::Добавь HelloWorldEnemy.cpp в assets релиза data"; exit 1; }
+          cp -f dl/HelloWorldEnemy.cpp "$P/Classes/HelloWorldEnemy.cpp"
+          echo "OK: новый HelloWorldEnemy.cpp"
           cat > "$P/Classes/android_compat/windows.h" <<'WINSHIM'
           // Android shim: заменяет windows.h, чтобы PC-код компилировался под NDK без правок.
           #ifndef MFM_ANDROID_WINDOWS_SHIM_H
@@ -1506,7 +1510,7 @@ jobs:
               }
           
               void setup(UIButton* ref) {
-                  mRef = ref; mTimer = 0;
+                  mRef = ref; mTimer = 0; mPop = 0; mShown = false;
                   mExport = make("mfm-export-save.png", 480, callfunc_selector(MFMSaveIO::onExport));
                   mImport = make("mfm-import-save.png", 800, callfunc_selector(MFMSaveIO::onImport));
                   mMsg = cocos2d::CCLabelBMFont::create("invalid save file..", "font_alertbody_white.fnt");
@@ -1521,7 +1525,16 @@ jobs:
           
               virtual void update(float dt) {
                   const int op = mRef->getSprite()->getOpacity();
-                  const bool on = mRef->isEnabled() && getParent() && getParent()->isVisible();
+                  if (op > 0 && !mShown) {
+                      mShown = true;
+                      mPop = 0.7f;
+                      pop(mExport, 0.3f);
+                      pop(mImport, 0.38f);
+                  } else if (op == 0) {
+                      mShown = false;
+                  }
+                  if (mPop > 0) mPop -= dt;
+                  const bool on = mPop <= 0 && mRef->isEnabled() && getParent() && getParent()->isVisible();
                   sync(mExport, op, on);
                   sync(mImport, op, on);
                   if (mTimer > 0) {
@@ -1553,6 +1566,18 @@ jobs:
               UIButton* mImport;
               cocos2d::CCLabelBMFont* mMsg;
               float mTimer;
+              float mPop;
+              bool mShown;
+
+              void pop(UIButton* b, float delay) {
+                  if (!b) return;
+                  b->setEnabled(false);
+                  b->getSprite()->stopAllActions();
+                  b->getSprite()->setScale(0.0f);
+                  b->getSprite()->runAction(cocos2d::CCSequence::create(
+                      cocos2d::CCDelayTime::create(delay),
+                      cocos2d::CCEaseBackOut::create(cocos2d::CCScaleTo::create(0.3f, 0.5f)), NULL));
+              }
           
               UIButton* make(const char* png, float x, cocos2d::SEL_CallFunc sel) {
                   UIButton* b = UIButton::create(png, 0.5f, 0.53f, 0.47f, 150.0f, 45.0f, true);
@@ -1738,6 +1763,54 @@ jobs:
           print('OK: chapter slide sound')
           PYSLIDE
           python3 support/apply_mfm_slide.py "$P/Classes"
+          # MFM_ENDING: концовка по центру и без чёрных полос
+          cat > support/apply_mfm_ending.py <<'PYEND'
+          import sys, os
+          path = os.path.join(sys.argv[1], 'EndScreen.cpp')
+          s = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
+          def once(old, new):
+              global s
+              if s.count(old) != 1:
+                  raise SystemExit('EndScreen.cpp: не найдено: ' + old)
+              s = s.replace(old, new)
+          # композиция уже центрируется сама (mContentRoot) - второй сдвиг слоя убираем
+          once('MFMApplyWideLayout(this);', '')
+          # зеркальные копии фона по бокам для широких экранов
+          once('mBg->setScale(0.84f); mContentRoot->addChild(mBg, 0); }',
+               'mBg->setScale(0.84f); mContentRoot->addChild(mBg, 0);\n'
+               '        const float mfmW = mBg->getContentSize().width * 0.84f;\n'
+               '        for (int side = -1; side <= 1; side += 2) {\n'
+               '            CCSprite* copy = CCSprite::createWithSpriteFrameName("endscreen_bg.png");\n'
+               '            if (!copy) continue;\n'
+               '            copy->setPosition(ccp(640 + side * (mfmW - 2.0f), 360));\n'
+               '            copy->setScale(0.84f);\n'
+               '            copy->setFlipX(true);\n'
+               '            mContentRoot->addChild(copy, 0);\n'
+               '        }\n'
+               '    }')
+          open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s)
+          print('OK: ending screen')
+          PYEND
+          python3 support/apply_mfm_ending.py "$P/Classes"
+          # MFM_FILLS: белые и чёрные заливки с запасом
+          cat > support/apply_mfm_fills.py <<'PYFILL'
+          import sys, os
+          P = sys.argv[1]
+          def fix(name, old, new):
+              path = os.path.join(P, name)
+              s = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
+              if s.count(old) != 1:
+                  raise SystemExit(name + ': не найдено: ' + old)
+              open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s.replace(old, new))
+          fix('MainMenuScene.cpp', 'mFridgeWhite->setScale(20.0f);', 'mFridgeWhite->setScale(200.0f);')
+          fix('MainMenuScene.cpp', 'mWhiteGlow->setScale(2.559282f);',
+              'mWhiteGlow->setScale(2.559282f * MAX(1.0f, CCDirector::sharedDirector()->getVisibleSize().width / 1280.0f) * 1.2f);')
+          fix('CNMenuLayer.cpp', 'mBlackFill->setScale(60.0f);', 'mBlackFill->setScale(200.0f);')
+          fix('SwitchScreen.cpp', 'mBlackfill->setScaleX(42.13f);', 'mBlackfill->setScaleX(200.0f);')
+          fix('SwitchScreen.cpp', 'mBlackfill->setScaleY(30.0f);', 'mBlackfill->setScaleY(150.0f);')
+          print('OK: full screen fills')
+          PYFILL
+          python3 support/apply_mfm_fills.py "$P/Classes"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopScene.cpp"
