@@ -806,11 +806,14 @@ jobs:
           marker = 'MFM_TABLET_MENU_VIEWPORT_V1'
           helper = r"""
           // MFM_TABLET_MENU_VIEWPORT_V1: responsive edge anchors for phones and tablets.
+          static float MFM_MenuShift() {
+              return MAX(0.0f, (CCDirector::sharedDirector()->getVisibleSize().width - 1280.0f) * 0.5f);
+          }
           static float MFM_MenuLeft(float inset) {
-              return CCDirector::sharedDirector()->getVisibleOrigin().x + inset;
+              return CCDirector::sharedDirector()->getVisibleOrigin().x + inset - MFM_MenuShift();
           }
           static float MFM_MenuRight(float inset) {
-              return CCDirector::sharedDirector()->getVisibleOrigin().x + CCDirector::sharedDirector()->getVisibleSize().width - inset;
+              return CCDirector::sharedDirector()->getVisibleOrigin().x + CCDirector::sharedDirector()->getVisibleSize().width - inset - MFM_MenuShift();
           }
           static float MFM_MenuBottom(float inset) {
               return CCDirector::sharedDirector()->getVisibleOrigin().y + inset;
@@ -893,7 +896,65 @@ jobs:
           rm -rf shop-background
           mkdir -p shop-background
           unzip -oq dl/mfm-shop-background-patch.zip -d shop-background
+          # MFM_SHOP_BG_SCREEN_LOCK_V2: фон всегда по центру экрана, как бы ни был сдвинут слой
+          cat > shop-background/Classes/MFMShopBackground.h <<'BGH'
+          #ifndef MFM_SHOP_BACKGROUND_H
+          #define MFM_SHOP_BACKGROUND_H
+          #include "cocos2d.h"
+
+          class MFMCoverSprite : public cocos2d::CCSprite {
+          public:
+              // пол остаётся там же (сдвиг 40 вниз под персонажей), но верх тоже закрыт
+              virtual void visit() {
+                  cocos2d::CCDirector* d = cocos2d::CCDirector::sharedDirector();
+                  const cocos2d::CCSize v = d->getVisibleSize();
+                  const cocos2d::CCPoint o = d->getVisibleOrigin();
+                  if (getParent())
+                      {
+                      const cocos2d::CCSize image = getContentSize();
+                      const float sx = v.width / image.width;
+                      const float sy = v.height / image.height;
+                      const float base = sx > sy ? sx : sy;
+                      const float floorY = v.height * 0.5f - 40.0f - 136.0f * base;
+                      const float need = (v.height - floorY) / 465.0f;
+                      const float k = need > base ? need : base;
+                      setScale(k);
+                      setPosition(getParent()->convertToNodeSpace(ccp(o.x + v.width * 0.5f, o.y + floorY + 136.0f * k)));
+                  }
+                  cocos2d::CCSprite::visit();
+              }
+          };
+
+          static inline cocos2d::CCSprite* mfmCreateShopBackground(cocos2d::CCLayer* layer, bool startTransparent)
+          {
+              if (!layer) return NULL;
+              MFMCoverSprite* bg = new MFMCoverSprite();
+              if (!bg->initWithFile("mfm-shop-bg.png")) { delete bg; return NULL; }
+              bg->autorelease();
+              const cocos2d::CCSize v = cocos2d::CCDirector::sharedDirector()->getVisibleSize();
+              const cocos2d::CCSize image = bg->getContentSize();
+              const float sx = v.width / image.width;
+              const float sy = v.height / image.height;
+              bg->setScale(sx > sy ? sx : sy);
+              if (startTransparent) bg->setOpacity(0);
+              layer->addChild(bg, -1);
+              return bg;
+          }
+          #endif
+          BGH
           python3 shop-background/apply_mfm_shop_background.py "$P/Classes"
+          # MFM_UPGRADE_BACK_TOUCH: окно улучшения пропускает нажатие на сдвинутую кнопку "назад"
+          python3 - "$P/Classes/UpgradeCharacterScreen.cpp" <<'PYBACK'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8', errors='replace').read()
+          old = 'if (ccpDistance(tp, ccp(110, 65)) < 80) {'
+          new = ('const float mfmHalf = MAX(0.0f, (CCDirector::sharedDirector()->getVisibleSize().width - 1280.0f) * 0.5f);\n'
+                 '    if (ccpDistance(tp, ccp(110, 65)) < 80 || ccpDistance(tp, ccp(110 - mfmHalf, 65)) < 80) {')
+          if s.count(old) != 1:
+              raise SystemExit('UpgradeCharacterScreen: не найдена зона кнопки назад')
+          open(p, 'w', encoding='utf-8').write(s.replace(old, new))
+          PYBACK
           grep -q 'MFM_SHOP_BG_COVER_V1' "$P/Classes/ShopScene.cpp"
           grep -q 'MFM_SHOP_BG_COVER_V1' "$P/Classes/ShopOverlay.cpp"
           test -s "$P/Classes/MFMShopBackground.h"
