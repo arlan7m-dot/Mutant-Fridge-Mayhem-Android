@@ -915,7 +915,7 @@ jobs:
                       const float sx = v.width / image.width;
                       const float sy = v.height / image.height;
                       const float base = sx > sy ? sx : sy;
-                      const float floorY = v.height * 0.5f - 40.0f - 136.0f * base;
+                      const float floorY = v.height * 0.5f - 10.0f - 136.0f * base;
                       const float need = (v.height - floorY) / 465.0f;
                       const float k = need > base ? need : base;
                       setScale(k);
@@ -1509,7 +1509,7 @@ jobs:
                   mImport = make("mfm-import-save.png", 800, callfunc_selector(MFMSaveIO::onImport));
                   mMsg = cocos2d::CCLabelBMFont::create("invalid save file..", "font_alertbody_white.fnt");
                   if (mMsg) {
-                      mMsg->setPosition(ccp(640, 215));
+                      mMsg->setPosition(ccp(640, 196));
                       mMsg->setScale(0.64f);
                       mMsg->setVisible(false);
                       addChild(mMsg, 5);
@@ -1555,7 +1555,7 @@ jobs:
               UIButton* make(const char* png, float x, cocos2d::SEL_CallFunc sel) {
                   UIButton* b = UIButton::create(png, 0.5f, 0.53f, 0.47f, 150.0f, 45.0f, true);
                   if (!b) return NULL;
-                  b->setPosition(ccp(x, 296));
+                  b->setPosition(ccp(x, 266));
                   b->setTarget(this, sel);
                   b->setClickSound("sfx_menu_button1.wav");
                   b->setCallbackDelay(0.1f);
@@ -1604,6 +1604,61 @@ jobs:
           print('OK: import/export buttons')
           PYSAVE
           python3 support/apply_mfm_saveio.py "$P/Classes"
+          # MFM_TABLET_AND_FLASH: планшеты и вспышки на весь экран
+          cat > support/apply_mfm_tablet.py <<'PYTAB'
+          import sys, os, re
+          P = sys.argv[1]
+          signed = 0; flashes = []
+          for name in sorted(os.listdir(P)):
+              if not name.endswith(('.cpp', '.h')):
+                  continue
+              path = os.path.join(P, name)
+              s = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
+              old = s
+              # 1. планшет: экран уже 1280, поэтому сдвиг должен быть отрицательным, а не нулём
+              s, a = re.subn(r'MAX\(0\.0f,\s*(\([^;]*?\.width - 1280\.0f\) \* 0\.5f)\)', r'(\1)', s)
+              s, b = re.subn(r'=\s*\(?[^=;?]*?\.width > 1280\.0f\)?\s*\?\s*([^;?]*?)\s+:\s+0\.0f;', r'= \1;', s)
+              signed += a + b
+              # персонажей магазина на планшете друг к другу не сдвигаем
+              s = s.replace('mfmShopExtraX * 0.20f', 'mfmShopExtraX * 0.0f')
+              # 2. вспышки и затемнения с большим запасом
+              s, c = re.subn(r'sprite->setScale\(scale\);', 'sprite->setScale(scale * 6.0f);', s) if 'MFM_Fit' in s else (s, 0)
+              if c: flashes.append(name)
+              for var in ('mBlackFill', 'mDim', 'blackFill'):
+                  if name not in ('ConfMessage.cpp', 'StatsOverlay.cpp', 'UpgradeCharacterScreen.cpp', 'PauseScreen.cpp'):
+                      break
+                  m = re.search(r'\n([ \t]*)(?:CCLayerColor\* )?' + var + r' = CCLayerColor::create\([^\n]*\n(?:(?!addChild)[^\n]*\n)*?(?=[ \t]*addChild\(' + var + r')', s)
+                  if m:
+                      i = m.end(); ind = m.group(1)
+                      s = s[:i] + ind + var + '->changeWidthAndHeight(6000, 4000);\n' + ind + var + '->setPosition(ccp(-2360, -1640));\n' + s[i:]
+                      flashes.append(name)
+              if s != old:
+                  open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s)
+          if signed == 0:
+              raise SystemExit('планшет: не найдены расчёты отступов')
+          print('tablet offsets:', signed, 'flashes:', flashes)
+          
+          # 3. статистика: касание переводим в координаты окна, иначе кнопка "назад" не нажимается
+          def must(name, old, new, count=1):
+              path = os.path.join(P, name)
+              s = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
+              if s.count(old) != count:
+                  raise SystemExit(name + ': не найдено: ' + old)
+              open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s.replace(old, new))
+          must('StatsOverlay.cpp', 'CCPoint tp = pTouch->getLocation();', 'CCPoint tp = this->convertToNodeSpace(pTouch->getLocation());')
+          # 4. полка: закрывается по стрелке и по нажатию правее полки
+          for name in ('ShopScene.cpp', 'ShopOverlay.cpp'):
+              path = os.path.join(P, name)
+              s = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
+              cond = ('(mShelf && mShelf->getParent() ? tp.x > mShelf->getParent()->convertToWorldSpace('
+                      'ccp(mShelf->boundingBox().getMaxX(), 0)).x - 55.0f : CLOSE_RECT.containsPoint(tp))')
+              s, n = re.subn(r'if \(CLOSE_RECT\.containsPoint\(tp\)\)', lambda m: 'if ' + cond, s)
+              if n != 1:
+                  raise SystemExit(name + ': не найдена зона закрытия полки')
+              open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s)
+          print('OK: stats back button + shelf close')
+          PYTAB
+          python3 support/apply_mfm_tablet.py "$P/Classes"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopScene.cpp"
