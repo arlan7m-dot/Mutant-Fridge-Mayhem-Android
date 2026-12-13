@@ -1659,6 +1659,31 @@ jobs:
           print('OK: stats back button + shelf close')
           PYTAB
           python3 support/apply_mfm_tablet.py "$P/Classes"
+          # MFM_TABLET_EDGES: элементы у краёв на планшете
+          cat > support/apply_mfm_narrow.py <<'PYNAR'
+          import sys, os
+          P = sys.argv[1]
+          def fix(name, old, new, count=1):
+              path = os.path.join(P, name)
+              s = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
+              if s.count(old) != count:
+                  raise SystemExit(name + ': не найдено: ' + old)
+              open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s.replace(old, new))
+          # сколько обрезано с каждой стороны на экране уже 16:9 (на телефоне 0)
+          C = 'MAX(0.0f, (1280.0f - CCDirector::sharedDirector()->getVisibleSize().width) * 0.5f)'
+          # круг здоровья на планшете
+          fix('SwitchWheel.cpp', 'visible.width > 1280.0f ? visible.width - 1280.0f : 0.0f', 'visible.width - 1280.0f')
+          fix('ResultsScreen.cpp', 'ccp(11, 672)', 'ccp(11 + ' + C + ', 672)', 2)
+          fix('ResultsScreen.cpp', 'ccp(1178, 660)', 'ccp(1178 - ' + C + ', 660)')
+          fix('CNMenuLayer.cpp', 'ccp(156, 625)', 'ccp(156 + ' + C + ', 625)')
+          fix('CNMenuLayer.cpp', 'ccp(1213, 650)', 'ccp(1213 - ' + C + ', 650)', 3)
+          fix('AchievementScene.cpp', 'ccp(72, 664)', 'ccp(72 + ' + C + ', 664)')
+          fix('InstructionsScene.cpp', 'ccp(92, 77)', 'ccp(92 + ' + C + ', 77)')
+          fix('StatsOverlay.cpp', 'ccp(90, 76)', 'ccp(90 + ' + C + ', 76)')
+          fix('ShopOverlay.cpp', 'mBackBtn->setPosition(ccp(110, 65))', 'mBackBtn->setPosition(ccp(110 + ' + C + ', 65))')
+          print('OK: tablet edge elements')
+          PYNAR
+          python3 support/apply_mfm_narrow.py "$P/Classes"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopScene.cpp"
