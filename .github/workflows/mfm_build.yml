@@ -1714,6 +1714,30 @@ jobs:
               print('::warning::Нет ключа лидерборда: добавь секрет MFM_LB_SECRET, иначе будет invalid request')
           PYKEY
           python3 support/apply_mfm_lbkey.py "$P/Classes"
+          # MFM_CHAPTER_SOUND: звук при переключении глав
+          cat > support/apply_mfm_slide.py <<'PYSLIDE'
+          import sys, os, re
+          path = os.path.join(sys.argv[1], 'ChapterSelectScene.cpp')
+          s = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
+          nl = '\r\n' if '\r\n' in s else '\n'
+          s = s.replace('\r\n', '\n')
+          def sub(pattern, repl, count):
+              global s
+              s, n = re.subn(pattern, repl, s)
+              if n != count:
+                  raise SystemExit('ChapterSelectScene: не найдено место: ' + pattern)
+          # звук главы: в момент, когда выбранная карточка доехала до центра
+          sub(r'(using namespace CocosDenshion;\n)', r'\1static bool mfmChapterSlid = false;\n', 1)
+          sub(r'(\n[ \t]*)(mCurrentChapter = nearestChapter;)', r'\1mfmChapterSlid = (nearestChapter != mCurrentChapter);\1\2', 1)
+          sub(r'(\n[ \t]*)(mCurrentChapter(\+\+|--);)', r'\1\2\1mfmChapterSlid = true;', 2)
+          # 0.4 с - ровно длительность анимации
+          sub(r'(layoutChapters\(\);\n[ \t]*this->scheduleOnce\(schedule_selector\(ChapterSelectScene::onTransitionDone\), )0\.45f', r'\g<1>0.4f', 4)
+          sub(r'(void ChapterSelectScene::onTransitionDone\(float dt\) \{\n[ \t]*mTransitioning = false;\n)',
+              r'\1    if (mfmChapterSlid) {\n        mfmChapterSlid = false;\n        SimpleAudioEngine::sharedEngine()->playEffect("sfx_menu_chapterslide.wav");\n    }\n', 1)
+          open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s.replace('\n', nl))
+          print('OK: chapter slide sound')
+          PYSLIDE
+          python3 support/apply_mfm_slide.py "$P/Classes"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopScene.cpp"
@@ -2466,8 +2490,9 @@ jobs:
             </style>
           </resources>
           XML
-          test -s "$GITHUB_WORKSPACE/dl/mfm-icon.png" || { echo "::error::Добавь mfm-icon.png в assets релиза data"; exit 1; }
-          cp "$GITHUB_WORKSPACE/dl/mfm-icon.png" "$A/src/main/res/mipmap-xxxhdpi/mfm_icon.png"
+          # своя картинка под каждую плотность экрана
+          test -s "$GITHUB_WORKSPACE/dl/mfm-icons.zip" || { echo "::error::Добавь mfm-icons.zip в assets релиза data"; exit 1; }
+          unzip -oq "$GITHUB_WORKSPACE/dl/mfm-icons.zip" -d "$A/src/main/res"
           cat > "$A/src/main/AndroidManifest.xml" <<'XML'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
