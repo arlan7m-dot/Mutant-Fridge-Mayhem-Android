@@ -793,6 +793,8 @@ jobs:
           PYTEX
 
       - name: Применить frontend и фон магазина ДО компиляции C++
+        env:
+          MFM_LB_SECRET: ${{ secrets.MFM_LB_SECRET }}
         run: |
           set -euo pipefail
           P="$COCOS/projects/MFM"
@@ -1684,6 +1686,34 @@ jobs:
           print('OK: tablet edge elements')
           PYNAR
           python3 support/apply_mfm_narrow.py "$P/Classes"
+          # MFM_LB_SECRET: настоящий ключ подписи ссылки лидерборда
+          cat > support/apply_mfm_lbkey.py <<'PYKEY'
+          import sys, os, re, zipfile
+          path = os.path.join(sys.argv[1], 'CNMenuLayer.cpp')
+          rx = re.compile(r'(LB_SECRET\s*=\s*")([^"]*)(")')
+          def real(v):
+              return bool(v) and not v.startswith('REPLACE_WITH')
+          secret, src = os.environ.get('MFM_LB_SECRET', '').strip(), 'GitHub secret MFM_LB_SECRET'
+          if not real(secret):
+              src = 'Classes.zip'
+              z = zipfile.ZipFile(os.path.join(os.environ['GITHUB_WORKSPACE'], 'dl', 'Classes.zip'))
+              for n in z.namelist():
+                  if n.endswith('CNMenuLayer.cpp'):
+                      m = rx.search(z.read(n).decode('utf-8', 'replace'))
+                      if m and real(m.group(2)):
+                          secret = m.group(2)
+          s = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
+          cur = rx.search(s)
+          if cur and real(cur.group(2)):
+              print('OK: ключ лидерборда уже в исходниках')
+          elif cur and real(secret):
+              s = rx.sub(lambda m: m.group(1) + secret.replace('\\', '\\\\').replace('"', '\\"') + m.group(3), s, count=1)
+              open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s)
+              print('OK: ключ лидерборда взят из ' + src)
+          else:
+              print('::warning::Нет ключа лидерборда: добавь секрет MFM_LB_SECRET, иначе будет invalid request')
+          PYKEY
+          python3 support/apply_mfm_lbkey.py "$P/Classes"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopScene.cpp"
