@@ -1848,6 +1848,133 @@ jobs:
           print('OK: ready/go, letters, key badges')
           PYHUD
           python3 support/apply_mfm_hudcenter.py "$P/Classes"
+          # MFM_NEW_UI: новые спрайты обучения и инструкций
+          cat > support/apply_mfm_ui.py <<'PYUI'
+          import sys, os, re, glob, shutil, plistlib
+          P, A, N = sys.argv[1:4]   # Classes, assets, новые файлы
+          def load(n): return open(os.path.join(P, n), encoding='utf-8', errors='surrogateescape', newline='').read()
+          def save(n, s): open(os.path.join(P, n), 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s)
+          def sizes(path):
+              out = {}
+              for k, v in plistlib.load(open(path, 'rb'))['frames'].items():
+                  out[k] = tuple(int(float(x)) for x in re.findall(r'[\d.]+', v.get('sourceSize') or v['spriteSourceSize']))[:2]
+              return out
+          
+          # 1. атласы: если в новом есть всё из старого - заменяем, иначе грузим новый первым, а старый следом
+          old_sizes, new_sizes, extra = {}, {}, []
+          for name in ('mfm-menu2-sprites', 'mfm-tutorial-sprites'):
+              found = glob.glob(os.path.join(A, '**', name + '.plist'), recursive=True)
+              if not found: raise SystemExit('в ассетах нет ' + name + '.plist')
+              o, n = sizes(found[0]), sizes(os.path.join(N, name + '.plist'))
+              old_sizes.update(o); new_sizes.update(n)
+              d = os.path.dirname(found[0])
+              full = set(o) <= set(n)
+              out = name if full else name.replace('-sprites', '-new-sprites')
+              pl = plistlib.load(open(os.path.join(N, name + '.plist'), 'rb'))
+              pl['metadata']['textureFileName'] = pl['metadata']['realTextureFileName'] = out + '.png'
+              shutil.copy(os.path.join(N, name + '.png'), os.path.join(d, out + '.png'))
+              plistlib.dump(pl, open(os.path.join(d, out + '.plist'), 'wb'))
+              if not full: extra.append((name + '.plist', out + '.plist'))
+              print(name, 'заменён' if full else 'новый поверх старого')
+          s = load('AppDelegate.cpp')
+          for old, new in extra:
+              s = s.replace('"%s",' % old, '"%s",\n        "%s",' % (new, old), 1)
+          save('AppDelegate.cpp', s)
+          
+          # 2. обучение: размеры подгоняем под старые, если новая картинка другого размера
+          t = load('HelloWorldTutorial.cpp')
+          rx = re.compile(r'(tutCreate\("([^"]+)", this, \d+, [^,]+, [^,]+, )([\d.]+)f, ([\d.]+)f')
+          def resize(m):
+              k = m.group(2)
+              if k in old_sizes and k in new_sizes and old_sizes[k] != new_sizes[k]:
+                  f = min(old_sizes[k][0] / new_sizes[k][0], old_sizes[k][1] / new_sizes[k][1])
+                  print('resize', k, round(f, 3))
+                  return '%s%.4ff, %.4ff' % (m.group(1), float(m.group(3)) * f, float(m.group(4)) * f)
+              return m.group(0)
+          t = rx.sub(resize, t)
+          
+          # 3. раздел управления: вместо клавиатуры новые спрайты позади Ричарда
+          H = '(CCDirector::sharedDirector()->getVisibleSize().width - 1280.0f) * 0.5f'
+          def create(member, frame, z, x, y, sx, sy):
+              global t
+              t, n = re.subn(r'%s = tutCreate\([^\n]*\);' % member,
+                  lambda m: '%s = tutCreate("%s", this, %d, %s, %s, %s, %s);' % (member, frame, z, x, y, sx, sy), t)
+              if n != 1: raise SystemExit('нет ' + member)
+          create('mTut2Instructions5ls', 'tutorial_2_gradientblue.png', 99990, '305.0f - 0.5f * (%s)' % H, '173.0f', '9.3513f + (%s) / 72.0f' % H, '1.0f')
+          create('mTut2Instructions4s', 'tutorial_2_gradientorange.png', 99991, '994.0f + 0.5f * (%s)' % H, '86.0f', '9.7909f + (%s) / 72.0f' % H, '1.0f')
+          create('mTut2Or', 'tutorial_2_dottedline.png', 99992, '641.0f', '162.0f', '0.5675f', '0.5675f')
+          create('mTut2MoveWith', 'tutorial_2_run.png', 99993, '311.0f', '317.0f', '0.4744f', '0.4744f')
+          create('mTut2PunchWith', 'tutorial_2_punch.png', 99994, '965.0f', '322.0f', '0.4744f', '0.4744f')
+          create('mTut2Instructions5as', 'tutorial_2_dottedline.png', 99989, '0.0f', '0.0f', '0.0f', '0.0f')
+          # пунктир выезжает снизу и остаётся до конца сцены
+          show = 'if (mTut2Or) { mTut2Or->setVisible(true); mTut2Or->setOpacity(255); }'
+          if t.count(show) != 1: raise SystemExit('нет показа пунктира')
+          t = t.replace(show, 'if (mTut2Or) { mTut2Or->setVisible(true); mTut2Or->setOpacity(255); mTut2Or->setPositionY(-160.0f); '
+                              'mTut2Or->runAction(CCEaseSineOut::create(CCMoveTo::create(0.45f, ccp(mfmTutX(641.0f), 162.0f)))); }')
+          t, n = re.subn(r'if \(mTut2Or\) \{ mTut2Or->stopAllActions\(\); mTut2Or->runAction\(CCFadeOut[^\n]*', '', t)
+          # 4. стрелка под колесом персонажей (у правого края на любом телефоне)
+          AX = '1159.0f + (%s)' % H
+          for member in ('mTut4Arrow', 'mT3Arrow'):
+              t, n = re.subn(r'(%s = tutCreate\("tutorial_4_arrow\.png", this, \d+, )[^\n]*\);' % member,
+                             lambda m: m.group(1) + AX + ', 429.0f, 0.4407f, 0.4407f);', t)
+              if n != 1: raise SystemExit('нет стрелки ' + member)
+          t = t.replace('mT3Arrow->setPosition(ccp(mfmTutX(97.0f), 502.0f));', 'mT3Arrow->setPosition(ccp(mfmTutX(%s), 429.0f));' % AX)
+          t = t.replace('mT3Arrow->setScaleX(0.3855f); mT3Arrow->setScaleY(0.3855f);', 'mT3Arrow->setScale(0.4407f);')
+          save('HelloWorldTutorial.cpp', t)
+          
+          # 5. экран инструкций по instructions_android.plist (кнопка назад не меняется)
+          layout = {x['Member variable name']: x['Properties'] for x in
+                    plistlib.load(open(os.path.join(N, 'instructions_android.plist'), 'rb'))['Node']['Nodes']}
+          s = load('InstructionsScene.cpp')
+          members = {'mHeader': 'menus_cninstructions_header', 'mScreenshot': 'menu_instructions_screenshot',
+                     'mInstructions2': 'menu_instructions_2', 'mInstructions2a': 'menu_instructions_2a',
+                     'mInstructions3': 'menu_instructions_3', 'mInstructions3a': 'menu_instructions_3a',
+                     'mInstructions4': 'menu_instructions_4', 'mInstructions5': 'menu_instructions_5',
+                     'mInstructions4s': 'menu_instructions_4a', 'mInstructions5as': 'menu_instructions_5a',
+                     'mInstructions1': None, 'mInstructions1a': None, 'mInstructions5ls': None,
+                     'mInstructions6': None, 'mInstructions6a': None}
+          for m, key in members.items():
+              head = re.search(r'%s = CCSprite::createWithSpriteFrameName\("([^"]+)"\);' % m, s)
+              scale = re.search(r'%s->setScaleX?\(([\d.]+)f\);' % m, s)
+              if not head or not scale: raise SystemExit('инструкции: нет ' + m)
+              lit = [scale.group(1) + 'f']
+              sy = re.search(r'%s->setScaleY\(([\d.]+)f\);' % m, s)
+              if sy: lit.append(sy.group(1) + 'f')
+              p = layout[key] if key else None
+              new = '%.4ff' % float(p['scale'].strip('{}').split(',')[0]) if p else '0.0f'
+              lines = s.split('\n')
+              for i, line in enumerate(lines):
+                  if re.search(r'\b%s\b' % m, line):
+                      for l in lit: line = line.replace(l, new)
+                      if p:
+                          x, y = [v.strip() for v in p['position'].strip('{}').split(',')]
+                          line = re.sub(r'(%s->setPosition\(ccp\()[\d.]+f?, [\d.]+f?' % m, r'\g<1>%s, %s' % (x, y), line)
+                      lines[i] = line
+              s = '\n'.join(lines)
+              if key and m in ('mInstructions4s', 'mInstructions5as'):
+                  s = s.replace(head.group(0), '%s = CCSprite::createWithSpriteFrameName("%s.png");' % (m, key))
+          save('InstructionsScene.cpp', s)
+          print('OK: tutorial + instructions')
+          PYUI
+          test -s "$GITHUB_WORKSPACE/dl/mfm-ui-new.zip" || { echo "::error::Добавь mfm-ui-new.zip в assets релиза data"; exit 1; }
+          rm -rf mfm-ui-new && unzip -oq "$GITHUB_WORKSPACE/dl/mfm-ui-new.zip" -d mfm-ui-new
+          # старые атласы нужны уже сейчас, чтобы сравнить размеры
+          python3 - <<'PYOLD'
+          import glob, os, shutil, zipfile
+          out = os.path.join(os.environ['GITHUB_WORKSPACE'], 'mfm-ui-stage')
+          os.makedirs(out, exist_ok=True)
+          names = ('mfm-menu2-sprites.plist', 'mfm-tutorial-sprites.plist')
+          root = os.path.join(os.environ['GITHUB_WORKSPACE'], 'dl')
+          for f in glob.glob(os.path.join(root, '**', '*'), recursive=True):
+              if os.path.basename(f) in names:
+                  shutil.copy(f, out)
+              elif f.endswith('.zip') and not f.endswith('mfm-ui-new.zip'):
+                  z = zipfile.ZipFile(f)
+                  for n in z.namelist():
+                      if os.path.basename(n) in names:
+                          open(os.path.join(out, os.path.basename(n)), 'wb').write(z.read(n))
+          PYOLD
+          python3 support/apply_mfm_ui.py "$P/Classes" "$GITHUB_WORKSPACE/mfm-ui-stage" mfm-ui-new
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopScene.cpp"
@@ -2174,6 +2301,9 @@ jobs:
           echo "Developer layouts + USER-UPLOADED GUI sprite atlas (PNG+PLIST) installed in APK assets."
           # Исходная картинка магазина без изменений; C++ загружает её как mfm-shop-bg.png.
           cp shop-background/assets/mfm-shop-bg.png "$A/src/main/assets/MFM_DATA/mfm-shop-bg.png"
+          # MFM_NEW_UI: новые атласы поверх старых
+          UI_DIR=$(dirname "$(find "$A/src/main/assets" -name mfm-menu2-sprites.plist | head -n 1)")
+          cp -f "$GITHUB_WORKSPACE"/mfm-ui-stage/* "$UI_DIR"/
           for f in mfm-export-save.png mfm-import-save.png; do
             test -s "$GITHUB_WORKSPACE/dl/$f" || { echo "::error::Добавь $f в assets релиза data"; exit 1; }
             cp "$GITHUB_WORKSPACE/dl/$f" "$A/src/main/assets/MFM_DATA/$f"
