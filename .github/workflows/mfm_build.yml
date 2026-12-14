@@ -2302,8 +2302,20 @@ jobs:
           # Исходная картинка магазина без изменений; C++ загружает её как mfm-shop-bg.png.
           cp shop-background/assets/mfm-shop-bg.png "$A/src/main/assets/MFM_DATA/mfm-shop-bg.png"
           # MFM_NEW_UI: новые атласы поверх старых
-          UI_DIR=$(dirname "$(find "$A/src/main/assets" -name mfm-menu2-sprites.plist | head -n 1)")
-          cp -f "$GITHUB_WORKSPACE"/mfm-ui-stage/* "$UI_DIR"/
+          # копий атласа несколько (в разных папках): заменяем КАЖДУЮ, иначе игра берёт старую
+          for base in mfm-menu2-sprites mfm-tutorial-sprites; do
+            found=0
+            while IFS= read -r old; do
+              d=$(dirname "$old")
+              cp -f "$GITHUB_WORKSPACE/mfm-ui-stage/$base".* "$d"/
+              for extra in "$GITHUB_WORKSPACE/mfm-ui-stage/${base%-sprites}-new-sprites".*; do
+                [ -f "$extra" ] && cp -f "$extra" "$d"/
+              done
+              cmp "$d/$base.png" "$GITHUB_WORKSPACE/mfm-ui-stage/$base.png" && echo "OK новый атлас: ${d#$A/}/$base"
+              found=$((found+1))
+            done < <(find "$A/src/main/assets" -name "$base.plist")
+            test "$found" -gt 0 || { echo "::error::В ассетах не найден $base.plist"; exit 1; }
+          done
           for f in mfm-export-save.png mfm-import-save.png; do
             test -s "$GITHUB_WORKSPACE/dl/$f" || { echo "::error::Добавь $f в assets релиза data"; exit 1; }
             cp "$GITHUB_WORKSPACE/dl/$f" "$A/src/main/assets/MFM_DATA/$f"
