@@ -1811,6 +1811,43 @@ jobs:
           print('OK: full screen fills')
           PYFILL
           python3 support/apply_mfm_fills.py "$P/Classes"
+          # MFM_HUD_CENTER: Ready/GO и буквы по центру, без значков клавиш
+          cat > support/apply_mfm_hudcenter.py <<'PYHUD'
+          import sys, os, re
+          P = sys.argv[1]
+          def load(n):
+              return open(os.path.join(P, n), encoding='utf-8', errors='surrogateescape', newline='').read()
+          def save(n, s):
+              open(os.path.join(P, n), 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s)
+          def sub(s, pattern, repl, count):
+              s, n = re.subn(pattern, repl, s)
+              if n != count:
+                  raise SystemExit('не найдено место (%d вместо %d): %s' % (n, count, pattern))
+              return s
+          CX = '(CCDirector::sharedDirector()->getVisibleOrigin().x + CCDirector::sharedDirector()->getVisibleSize().width * 0.5f)'
+          
+          # Ready? GO! по центру экрана
+          s = load('HelloWorldReadyGo.cpp')
+          s = sub(s, r'(m(?:Ready|Go)Label->setPosition\(ccp\()640\.0f, 360\.0f', r'\g<1>' + CX + ', 360.0f', 2)
+          save('HelloWorldReadyGo.cpp', s)
+          
+          # G-U-M-B-A-L-L по центру: панель, летящая буква и вспышка
+          s = load('HelloWorldLetters.cpp')
+          s = sub(s, r'(const float bannerScreenX = )kBannerCanvasX \+ 40\.0f;', r'\g<1>' + CX + ';', 3)
+          s = sub(s, r'(float targetScreenX = )kLetterCanvasX\[slotIndex\] \+ 40\.0f;',
+                  r'\g<1>' + CX + ' + kLetterCanvasX[slotIndex] - kBannerCanvasX;', 1)
+          s = sub(s, r'(const float flashScreenX = )637\.0f \+ 40\.0f;', r'\g<1>' + CX + ' + 1.0f;', 1)
+          save('HelloWorldLetters.cpp', s)
+          
+          # значки клавиш на способностях убираем
+          s = load('HelloWorldHud.cpp')
+          s = sub(s, r'(mSpecial[ZXC]Badge = )CCSprite::createWithSpriteFrameName\("specials-button\.png"\);', r'\g<1>NULL;', 3)
+          s = sub(s, r'(mSpecial[ZXC]Btn(?:Alt)? = CCLabelBMFont::create\()"[zxcjkl]"', r'\g<1>""', 6)
+          s = sub(s, r'(mSpecialXBtn(?:Alt)?->setString\()"[cxlk]"\)', r'\g<1>"")', 8)
+          save('HelloWorldHud.cpp', s)
+          print('OK: ready/go, letters, key badges')
+          PYHUD
+          python3 support/apply_mfm_hudcenter.py "$P/Classes"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopScene.cpp"
