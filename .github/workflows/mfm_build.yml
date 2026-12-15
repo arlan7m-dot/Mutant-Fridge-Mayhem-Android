@@ -1931,7 +1931,7 @@ jobs:
                      'mInstructions3': 'menu_instructions_3', 'mInstructions3a': 'menu_instructions_3a',
                      'mInstructions4': 'menu_instructions_4', 'mInstructions5': 'menu_instructions_5',
                      'mInstructions4s': 'menu_instructions_4a', 'mInstructions5as': 'menu_instructions_5a',
-                     'mInstructions1': None, 'mInstructions1a': None, 'mInstructions5ls': None,
+                     'mInstructions1': 'menu_instructions_1', 'mInstructions1a': 'menu_instructions_1a', 'mInstructions5ls': None,
                      'mInstructions6': None, 'mInstructions6a': None}
           for m, key in members.items():
               head = re.search(r'%s = CCSprite::createWithSpriteFrameName\("([^"]+)"\);' % m, s)
@@ -1940,7 +1940,7 @@ jobs:
               lit = [scale.group(1) + 'f']
               sy = re.search(r'%s->setScaleY\(([\d.]+)f\);' % m, s)
               if sy: lit.append(sy.group(1) + 'f')
-              p = layout[key] if key else None
+              p = layout.get(key) if key else None   # чего нет в раскладке, то скрываем
               new = '%.4ff' % float(p['scale'].strip('{}').split(',')[0]) if p else '0.0f'
               lines = s.split('\n')
               for i, line in enumerate(lines):
