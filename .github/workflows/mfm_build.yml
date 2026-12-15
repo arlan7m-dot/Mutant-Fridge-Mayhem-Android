@@ -1973,6 +1973,56 @@ jobs:
                           open(os.path.join(out, os.path.basename(n)), 'wb').write(z.read(n))
           PYOLD
           python3 support/apply_mfm_ui.py "$P/Classes" "$GITHUB_WORKSPACE/mfm-ui-stage" mfm-ui-new
+          # MFM_ARROWS: без WASD, стрелки по уровням, без обучения на 4 уровне
+          cat > support/apply_mfm_arrows.py <<'PYARR'
+          import sys, os, re
+          P = sys.argv[1]
+          def load(n): return open(os.path.join(P, n), encoding='utf-8', errors='surrogateescape', newline='').read().replace('\r\n', '\n')
+          def save(n, s): open(os.path.join(P, n), 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s)
+          def sub(s, old, new, count=1):
+              if s.count(old) != count:
+                  raise SystemExit('не найдено (%d вместо %d): %s' % (s.count(old), count, old))
+              return s.replace(old, new)
+          
+          # 1. кнопочки WASD и прочие клавиши ПК на экране инструкций - пустые спрайты
+          s = load('InstructionsScene.cpp')
+          for n in ('5ls', '6a', '6'):
+              s = sub(s, 'CCSprite::createWithSpriteFrameName("menu_instructions_%s.png")' % n, 'CCSprite::create()')
+          save('InstructionsScene.cpp', s)
+          
+          H = '(CCDirector::sharedDirector()->getVisibleSize().width - 1280.0f) * 0.5f'
+          ABILITY = '101.0f - (%s)' % H     # под первой кнопкой способности (слева сверху)
+          WHEEL = '1159.0f + (%s)' % H      # под колесом персонажей (справа сверху)
+          def show(x):
+              return ('if (!mT3Arrow) mT3Arrow = tutCreate("tutorial_4_arrow.png", this, 100056, %s, 429.0f, 0.4407f, 0.4407f);\n'
+                      '            if (mT3Arrow) {\n'
+                      '                mT3Arrow->stopAllActions(); mT3Arrow->setVisible(true); mT3Arrow->setOpacity(255);\n'
+                      '                mT3Arrow->setScale(0.4407f); mT3Arrow->setPosition(ccp(mfmTutX(%s), 429.0f));\n'
+                      '                mT3Arrow->runAction(CCRepeatForever::create(CCSequence::create(\n'
+                      '                    CCMoveBy::create(0.4f, ccp(0, 12)), CCMoveBy::create(0.4f, ccp(0, -12)), NULL)));\n'
+                      '            }\n') % (x, x)
+          
+          t = load('HelloWorldTutorial.cpp')
+          # уровень 1: стрелка под кнопкой способности
+          t, n = re.subn(r'(mTut4Arrow = tutCreate\("tutorial_4_arrow\.png", this, 100037, )[^\n]*?(, 429\.0f)', lambda m: m.group(1) + ABILITY + m.group(2), t)
+          if n != 1: raise SystemExit('нет стрелки 1 уровня')
+          t = sub(t, 'mT3Arrow->setPosition(ccp(mfmTutX(1159.0f + ((CCDirector::sharedDirector()->getVisibleSize().width - 1280.0f) * 0.5f)), 429.0f));',
+                  'mT3Arrow->setPosition(ccp(mfmTutX(%s), 429.0f));' % ABILITY)
+          # уровень 2: стрелка под колесом, пока ждём смены на Дарвина
+          t = sub(t, '// Show bubble + text2\n', '// Show bubble + text2\n            ' + show(WHEEL))
+          t = sub(t, 'startTutorial2Scene(2);\n', 'if (mT3Arrow) { mT3Arrow->stopAllActions(); mT3Arrow->setVisible(false); }\n            startTutorial2Scene(2);\n')
+          t = sub(t, 'void HelloWorld::cleanupTutorial2Sprites()\n{\n', 'void HelloWorld::cleanupTutorial2Sprites()\n{\n    if (mT3Arrow) { mT3Arrow->removeFromParentAndCleanup(true); mT3Arrow = NULL; }\n')
+          # уровень 3: под колесом, пока ждём смены на Анаис; потом под кнопкой способности
+          t = sub(t, 'void HelloWorld::tutorial3Scene1ShowBubble()\n{\n', 'void HelloWorld::tutorial3Scene1ShowBubble()\n{\n            ' + show(WHEEL))
+          save('HelloWorldTutorial.cpp', t)
+          
+          # уровень 4: обучение убрано
+          r = load('HelloWorldReadyGo.cpp')
+          r = sub(r, '!mTutorial4ActivatedOnGo && mCurrentLevel == 4', 'false && !mTutorial4ActivatedOnGo && mCurrentLevel == 4')
+          save('HelloWorldReadyGo.cpp', r)
+          print('OK: WASD, arrows, no level 4 tutorial')
+          PYARR
+          python3 support/apply_mfm_arrows.py "$P/Classes"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopScene.cpp"
