@@ -2305,6 +2305,34 @@ jobs:
             cp -f "$GITHUB_WORKSPACE/mfm-ui-stage/$f" "$A/src/main/assets/MFM_DATA/images/menus/$f"
             echo "OK новый атлас V3: $f"
           done
+          # MFM_DATA_REPLACE: старых копий этих спрайтов в APK не остаётся
+          python3 - "$A/src/main/assets/MFM_DATA" <<'PYDATA'
+          import sys, os, glob, plistlib
+          root = sys.argv[1]
+          new = set()
+          for n in ('mfm-new-menu2', 'mfm-new-tutorial'):
+              new |= set(plistlib.load(open(os.path.join(root, 'images', 'menus', n + '.plist'), 'rb'))['frames'])
+          total = 0
+          for f in glob.glob(os.path.join(root, '**', '*.plist'), recursive=True):
+              if os.path.basename(f).startswith('mfm-new-'):
+                  continue
+              try:
+                  d = plistlib.load(open(f, 'rb'))
+                  dup = [k for k in d['frames'] if k in new]
+              except Exception:
+                  continue
+              if dup:
+                  for k in dup:
+                      del d['frames'][k]
+                  plistlib.dump(d, open(f, 'wb'))
+                  total += len(dup)
+                  extra = [k for k in dup if 'instructions' in k or 'tutorial_8' in k]
+                  print('MFM_DATA: %s - убрано старых: %d %s' % (os.path.relpath(f, root), len(dup), extra))
+          for f in glob.glob(os.path.join(root, '**', '*.png'), recursive=True):
+              if os.path.basename(f) in new:
+                  print('отдельная старая картинка:', os.path.relpath(f, root))
+          print('OK: спрайты в MFM_DATA заменены, всего убрано старых копий:', total)
+          PYDATA
           for f in mfm-export-save.png mfm-import-save.png; do
             test -s "$GITHUB_WORKSPACE/dl/$f" || { echo "::error::Добавь $f в assets релиза data"; exit 1; }
             cp "$GITHUB_WORKSPACE/dl/$f" "$A/src/main/assets/MFM_DATA/$f"
