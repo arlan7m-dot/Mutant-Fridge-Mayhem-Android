@@ -1860,26 +1860,24 @@ jobs:
                   out[k] = tuple(int(float(x)) for x in re.findall(r'[\d.]+', v.get('sourceSize') or v['spriteSourceSize']))[:2]
               return out
           
-          # 1. атласы: если в новом есть всё из старого - заменяем, иначе грузим новый первым, а старый следом
-          old_sizes, new_sizes, extra = {}, {}, []
-          for name in ('mfm-menu2-sprites', 'mfm-tutorial-sprites'):
+          # 1. новые атласы грузим ПОСЛЕ всех старых и принудительно заменяем одноимённые кадры
+          #    (mfm-menu-sprites грузится раньше menu2, поэтому замена файла menu2 ничего не меняла)
+          old_sizes, new_sizes, code = {}, {}, []
+          for name, out in (('mfm-menu2-sprites', 'mfm-new-menu2'), ('mfm-tutorial-sprites', 'mfm-new-tutorial')):
               found = glob.glob(os.path.join(A, '**', name + '.plist'), recursive=True)
               if not found: raise SystemExit('в ассетах нет ' + name + '.plist')
-              o, n = sizes(found[0]), sizes(os.path.join(N, name + '.plist'))
-              old_sizes.update(o); new_sizes.update(n)
-              d = os.path.dirname(found[0])
-              full = set(o) <= set(n)
-              out = name if full else name.replace('-sprites', '-new-sprites')
+              old_sizes.update(sizes(found[0])); new_sizes.update(sizes(os.path.join(N, name + '.plist')))
               pl = plistlib.load(open(os.path.join(N, name + '.plist'), 'rb'))
               pl['metadata']['textureFileName'] = pl['metadata']['realTextureFileName'] = out + '.png'
-              shutil.copy(os.path.join(N, name + '.png'), os.path.join(d, out + '.png'))
-              plistlib.dump(pl, open(os.path.join(d, out + '.plist'), 'wb'))
-              if not full: extra.append((name + '.plist', out + '.plist'))
-              print(name, 'заменён' if full else 'новый поверх старого')
+              shutil.copy(os.path.join(N, name + '.png'), os.path.join(A, out + '.png'))
+              plistlib.dump(pl, open(os.path.join(A, out + '.plist'), 'wb'))
+              code += ['    CCSpriteFrameCache::sharedSpriteFrameCache()->removeSpriteFrameByName("%s");' % k for k in sorted(pl['frames'])]
+              code.append('    CCSpriteFrameCache::sharedSpriteFrameCache()->addSpriteFramesWithFile("%s.plist");' % out)
           s = load('AppDelegate.cpp')
-          for old, new in extra:
-              s = s.replace('"%s",' % old, '"%s",\n        "%s",' % (new, old), 1)
-          save('AppDelegate.cpp', s)
+          anchor = '    unPremultiplySpriteFrame("char_anais_revive_fx.png");'
+          if s.count(anchor) != 1: raise SystemExit('AppDelegate.cpp: не найдено место после загрузки атласов')
+          save('AppDelegate.cpp', s.replace(anchor, '\n'.join(code) + '\n' + anchor))
+          print('OK: новые атласы подключены после старых, кадров заменено:', len(new_sizes))
           
           # 2. обучение: размеры подгоняем под старые, если новая картинка другого размера
           t = load('HelloWorldTutorial.cpp')
@@ -2301,20 +2299,11 @@ jobs:
           echo "Developer layouts + USER-UPLOADED GUI sprite atlas (PNG+PLIST) installed in APK assets."
           # Исходная картинка магазина без изменений; C++ загружает её как mfm-shop-bg.png.
           cp shop-background/assets/mfm-shop-bg.png "$A/src/main/assets/MFM_DATA/mfm-shop-bg.png"
-          # MFM_NEW_UI: новые атласы поверх старых
-          # копий атласа несколько (в разных папках): заменяем КАЖДУЮ, иначе игра берёт старую
-          for base in mfm-menu2-sprites mfm-tutorial-sprites; do
-            found=0
-            while IFS= read -r old; do
-              d=$(dirname "$old")
-              cp -f "$GITHUB_WORKSPACE/mfm-ui-stage/$base".* "$d"/
-              for extra in "$GITHUB_WORKSPACE/mfm-ui-stage/${base%-sprites}-new-sprites".*; do
-                [ -f "$extra" ] && cp -f "$extra" "$d"/
-              done
-              cmp "$d/$base.png" "$GITHUB_WORKSPACE/mfm-ui-stage/$base.png" && echo "OK новый атлас: ${d#$A/}/$base"
-              found=$((found+1))
-            done < <(find "$A/src/main/assets" -name "$base.plist")
-            test "$found" -gt 0 || { echo "::error::В ассетах не найден $base.plist"; exit 1; }
+          # MFM_NEW_ATLAS_V3: новые атласы лежат отдельными файлами
+          for f in mfm-new-menu2.plist mfm-new-menu2.png mfm-new-tutorial.plist mfm-new-tutorial.png; do
+            test -s "$GITHUB_WORKSPACE/mfm-ui-stage/$f" || { echo "::error::Нет $f"; exit 1; }
+            cp -f "$GITHUB_WORKSPACE/mfm-ui-stage/$f" "$A/src/main/assets/MFM_DATA/images/menus/$f"
+            echo "OK новый атлас V3: $f"
           done
           for f in mfm-export-save.png mfm-import-save.png; do
             test -s "$GITHUB_WORKSPACE/dl/$f" || { echo "::error::Добавь $f в assets релиза data"; exit 1; }
