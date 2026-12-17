@@ -1882,8 +1882,13 @@ jobs:
           # 2. обучение: размеры подгоняем под старые, если новая картинка другого размера
           t = load('HelloWorldTutorial.cpp')
           rx = re.compile(r'(tutCreate\("([^"]+)", this, \d+, [^,]+, [^,]+, )([\d.]+)f, ([\d.]+)f')
+          ALIAS = {'tutorial_2_taganais.png': 'tutorial_7_tapanais.png'}   # текст про ПК -> мобильный текст
           def resize(m):
               k = m.group(2)
+              if k in ALIAS and k in old_sizes and ALIAS[k] in new_sizes:
+                  f = min(old_sizes[k][0] / new_sizes[ALIAS[k]][0], old_sizes[k][1] / new_sizes[ALIAS[k]][1])
+                  print('замена текста', k, '->', ALIAS[k], round(f, 3))
+                  return '%s%.4ff, %.4ff' % (m.group(1).replace(k, ALIAS[k]), float(m.group(3)) * f, float(m.group(4)) * f)
               if k in old_sizes and k in new_sizes and old_sizes[k] != new_sizes[k]:
                   f = min(old_sizes[k][0] / new_sizes[k][0], old_sizes[k][1] / new_sizes[k][1])
                   print('resize', k, round(f, 3))
