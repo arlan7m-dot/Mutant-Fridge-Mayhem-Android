@@ -121,6 +121,11 @@ jobs:
           # MFM_NEW_ENEMY: свежий HelloWorldEnemy.cpp из релиза data заменяет старый
           test -s dl/HelloWorldEnemy.cpp || { echo "::error::Добавь HelloWorldEnemy.cpp в assets релиза data"; exit 1; }
           cp -f dl/HelloWorldEnemy.cpp "$P/Classes/HelloWorldEnemy.cpp"
+          # MFM_NEW_MINIGAME: свежая мини-игра загрузки
+          for f in LoadingMiniGame.cpp LoadingMiniGame.h; do
+            test -s "dl/$f" || { echo "::error::Добавь $f в assets релиза data"; exit 1; }
+            cp -f "dl/$f" "$P/Classes/$f"
+          done
           echo "OK: новый HelloWorldEnemy.cpp"
           cat > "$P/Classes/android_compat/windows.h" <<'WINSHIM'
           // Android shim: заменяет windows.h, чтобы PC-код компилировался под NDK без правок.
@@ -2028,6 +2033,33 @@ jobs:
           print('OK: WASD, arrows, no level 4 tutorial')
           PYARR
           python3 support/apply_mfm_arrows.py "$P/Classes"
+          # MFM_MINIGAME_EDGES: враги в мини-игре выходят с краёв экрана
+          cat > support/apply_mfm_mini.py <<'PYMINI'
+          import sys, os
+          path = os.path.join(sys.argv[1], 'LoadingMiniGame.cpp')
+          s = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
+          def once(old, new):
+              global s
+              if s.count(old) != 1:
+                  raise SystemExit('LoadingMiniGame.cpp: не найдено: ' + old)
+              s = s.replace(old, new)
+          # края реального экрана в координатах слоя (слой сдвинут на половину лишней ширины)
+          HALF = '((CCDirector::sharedDirector()->getVisibleSize().width - 1280.0f) * 0.5f)'
+          once('float startX = fromRight ? (CANVAS_W + 60) : -60.0f;',
+               'const float mfmHalf = ' + HALF + ';\n'
+               '    float startX = fromRight ? (CANVAS_W + mfmHalf + 60.0f) : (-mfmHalf - 60.0f);')
+          once('if (pos.x < -100 || pos.x > CANVAS_W + 100) {',
+               'if (pos.x < -' + HALF + ' - 100 || pos.x > CANVAS_W + ' + HALF + ' + 100) {')
+          once('addChild(CCLayerColor::create(ccc4(30, 60, 100, 255), CANVAS_W, CANVAS_H), 0);',
+               '{\n'
+               '            CCLayerColor* mfmFill = CCLayerColor::create(ccc4(30, 60, 100, 255), 6000, 4000);\n'
+               '            mfmFill->setPosition(ccp(-2360, -1640));\n'
+               '            addChild(mfmFill, 0);\n'
+               '        }')
+          open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s)
+          print('OK: mini-game enemies spawn from real screen edges')
+          PYMINI
+          python3 support/apply_mfm_mini.py "$P/Classes"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopScene.cpp"
           grep -q 'MFM_SHOP_FLOOR_ALIGNMENT_DROP_40' "$P/Classes/ShopOverlay.cpp"
           grep -q 'MFM_SHOP_SHELF_EDGE_V2' "$P/Classes/ShopScene.cpp"
